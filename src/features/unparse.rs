@@ -400,7 +400,10 @@ impl<'a> Unparser<'a> {
     }
 
     fn extension(&mut self, rules: Vec<Rule>) -> Result<Routine, Error> {
-        let mut r = self.start("Extension")?;
+        // GSUB and GPOS each count from 1, so a plain "Extension" name can be
+        // defined twice; include the table, as contextual lookups do.
+        let prefix = format!("Extension{}", self.table);
+        let mut r = self.start(&prefix)?;
         r.rules = rules;
         Ok(r)
     }
@@ -527,6 +530,9 @@ impl<'a> Unparser<'a> {
 
     fn ligature_subst(&mut self, subs: Vec<LigatureSubst>) -> Result<Routine, Error> {
         let mut b = self.start("LigatureSubstitution")?;
+        // A ligature input seen before can't apply (the first match wins),
+        // and feaLib rejects it in one lookup.
+        let mut seen = HashSet::new();
         for sub in subs {
             let LigatureSubst::Format1(t) = &sub else {
                 return Err("unsupported LigatureSubst format".into());
@@ -552,6 +558,9 @@ impl<'a> Unparser<'a> {
                 for (comps, lig) in ligs {
                     let mut input = vec![single(first.clone())];
                     input.extend(comps.into_iter().map(single));
+                    if !seen.insert(input.clone()) {
+                        continue;
+                    }
                     b.rules.push(self.subst(input, vec![single(lig)], false));
                 }
             }
@@ -869,6 +878,7 @@ impl<'a> Unparser<'a> {
             postcontext,
             lookups,
             note,
+            gpos: self.table == "GPOS",
         }))
     }
 

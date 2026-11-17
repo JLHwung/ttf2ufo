@@ -339,7 +339,7 @@ lookup LigatureSubstitution17 {
     sub f l by fl;
 } LigatureSubstitution17;
 
-lookup Extension19 {
+lookup ExtensionGSUB19 {
     lookupflag 0;
     ;
     # Original source: 17 
@@ -356,9 +356,9 @@ lookup Extension19 {
     sub brevecomb acutecomb by breveacute;
     sub brevecomb gravecomb by brevegrave;
     sub brevecomb hookcomb by brevehook;
-} Extension19;
+} ExtensionGSUB19;
 
-lookup Extension25 {
+lookup ExtensionGSUB25 {
     lookupflag 0;
     ;
     # Original source: 18 
@@ -367,7 +367,7 @@ lookup Extension25 {
     sub i' lookup SingleSubstitution26 @class4;
     sub j' lookup SingleSubstitution26 @class4;
     sub @class7 @class6' lookup SingleSubstitution26;
-} Extension25;
+} ExtensionGSUB25;
 
 lookup PairPositioning1 {
     lookupflag 0;
@@ -8792,7 +8792,7 @@ lookup PairPositioning1 {
     pos [Z Zacute Zcaron Zdotaccent] at -28;
 } PairPositioning1;
 
-lookup Extension4 {
+lookup ExtensionGPOS4 {
     lookupflag 0;
     ;
     # Original source: 1 
@@ -8881,9 +8881,9 @@ lookup Extension4 {
         pos base [Z Zacute Zcaron Zdotaccent]
             <anchor 322 0> mark @Anchor3__Anchor3;
 
-} Extension4;
+} ExtensionGPOS4;
 
-lookup Extension7 {
+lookup ExtensionGPOS7 {
     lookupflag 0;
     ;
     # Original source: 2 
@@ -8906,9 +8906,9 @@ lookup Extension7 {
         pos base [U Uacute Ubreve Ucircumflex Udieresis Udotbelow Ugrave Uhook Uhungarumlaut Umacron Uring Utilde]
             <anchor 478 0> mark @Anchor6__Anchor6;
 
-} Extension7;
+} ExtensionGPOS7;
 
-lookup Extension10 {
+lookup ExtensionGPOS10 {
     lookupflag 0;
     ;
     # Original source: 3 
@@ -9027,9 +9027,9 @@ lookup Extension10 {
         pos base uni042B
             <anchor 461 698> mark @Anchor9__Anchor9;
 
-} Extension10;
+} ExtensionGPOS10;
 
-lookup Extension13 {
+lookup ExtensionGPOS13 {
     lookupflag 0;
     ;
     # Original source: 4 
@@ -9042,7 +9042,7 @@ lookup Extension13 {
         pos base [L Lacute Lcommaaccent]
             <anchor 366 740> mark @Anchor12__Anchor12;
 
-} Extension13;
+} ExtensionGPOS13;
 
 feature aalt {
             lookup SingleSubstitution1;
@@ -9077,42 +9077,42 @@ feature aalt {
 feature ccmp {
     script DFLT;
     language dflt;
-            lookup Extension19;
+            lookup ExtensionGSUB19;
 
 } ccmp;
 
 feature ccmp {
     script cyrl;
     language dflt;
-            lookup Extension19;
+            lookup ExtensionGSUB19;
 
 } ccmp;
 
 feature ccmp {
     script latn;
     language dflt;
-            lookup Extension19;
+            lookup ExtensionGSUB19;
 
 } ccmp;
 
 feature ccmp {
     script DFLT;
     language dflt;
-            lookup Extension25;
+            lookup ExtensionGSUB25;
 
 } ccmp;
 
 feature ccmp {
     script cyrl;
     language dflt;
-            lookup Extension25;
+            lookup ExtensionGSUB25;
 
 } ccmp;
 
 feature ccmp {
     script latn;
     language dflt;
-            lookup Extension25;
+            lookup ExtensionGSUB25;
 
 } ccmp;
 
@@ -9455,83 +9455,83 @@ feature kern {
 feature mark {
     script DFLT;
     language dflt;
-            lookup Extension4;
+            lookup ExtensionGPOS4;
 
 } mark;
 
 feature mark {
     script cyrl;
     language dflt;
-            lookup Extension4;
+            lookup ExtensionGPOS4;
 
 } mark;
 
 feature mark {
     script latn;
     language dflt;
-            lookup Extension4;
+            lookup ExtensionGPOS4;
 
 } mark;
 
 feature mark {
     script DFLT;
     language dflt;
-            lookup Extension7;
+            lookup ExtensionGPOS7;
 
 } mark;
 
 feature mark {
     script cyrl;
     language dflt;
-            lookup Extension7;
+            lookup ExtensionGPOS7;
 
 } mark;
 
 feature mark {
     script latn;
     language dflt;
-            lookup Extension7;
+            lookup ExtensionGPOS7;
 
 } mark;
 
 feature mark {
     script DFLT;
     language dflt;
-            lookup Extension10;
+            lookup ExtensionGPOS10;
 
 } mark;
 
 feature mark {
     script cyrl;
     language dflt;
-            lookup Extension10;
+            lookup ExtensionGPOS10;
 
 } mark;
 
 feature mark {
     script latn;
     language dflt;
-            lookup Extension10;
+            lookup ExtensionGPOS10;
 
 } mark;
 
 feature mark {
     script DFLT;
     language dflt;
-            lookup Extension13;
+            lookup ExtensionGPOS13;
 
 } mark;
 
 feature mark {
     script cyrl;
     language dflt;
-            lookup Extension13;
+            lookup ExtensionGPOS13;
 
 } mark;
 
 feature mark {
     script latn;
     language dflt;
-            lookup Extension13;
+            lookup ExtensionGPOS13;
 
 } mark;

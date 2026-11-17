@@ -85,6 +85,11 @@ pub enum RuleKind {
         postcontext: Vec<Slot>,
         lookups: Vec<Option<Vec<Ref>>>,
         note: Option<String>,
+        /// Whether the rule comes from GPOS, which decides `pos` or `sub`.
+        /// fontFeatures takes the stage from the first lookup the rule
+        /// calls, which an `ignore` rule hasn't, and which is unknown for a
+        /// called lookup that starts with an `ignore` rule.
+        gpos: bool,
     },
 }
 
@@ -232,38 +237,5 @@ impl FontFeatures {
                 }
             }
         }
-    }
-
-    /// `Routine.stage` (`None` for an empty routine).
-    pub fn routine_stage(
-        &self,
-        routine: usize,
-        depth: usize,
-    ) -> Result<Option<&'static str>, crate::Error> {
-        if depth > 900 {
-            return Err("maximum recursion depth exceeded computing a routine's stage".into());
-        }
-        let Some(rule) = self.arena[routine].rules.first() else {
-            return Ok(None);
-        };
-        match &rule.kind {
-            RuleKind::Substitution { .. } => Ok(Some("sub")),
-            RuleKind::Positioning { .. } | RuleKind::Attachment(_) => Ok(Some("pos")),
-            RuleKind::Chaining { lookups, .. } => self.chain_stage(lookups, depth + 1),
-        }
-    }
-
-    /// `Chaining.stage`
-    pub fn chain_stage(
-        &self,
-        lookups: &[Option<Vec<Ref>>],
-        depth: usize,
-    ) -> Result<Option<&'static str>, crate::Error> {
-        for list in lookups.iter().flatten() {
-            if let Some(r) = list.first() {
-                return self.routine_stage(r.routine, depth);
-            }
-        }
-        Ok(None)
     }
 }

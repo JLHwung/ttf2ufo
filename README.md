@@ -77,8 +77,16 @@ Everything `extractufo` writes for a TrueType font:
   ([simoncozens/fontFeatures#64](https://github.com/simoncozens/fontFeatures/issues/64)),
   `languagesystem DFLT dflt` comes first, lookups are defined before the
   contextual lookups that use them, features don't reference lookups without
-  rules (such as mark-to-ligature, which isn't unparsed), and mark-to-base
-  lookups use `pos base` even for a base glyph that GDEF calls a mark.
+  rules (such as mark-to-ligature, which isn't unparsed), mark-to-base
+  lookups use `pos base` even for a base glyph that GDEF calls a mark,
+  contextual rules are `sub` or `pos` by the table they come from (also
+  `ignore pos` in GPOS, where fontFeatures always writes `ignore sub`), a
+  mark class without marks is left out, and a ligature input
+  that a lookup already defines (and so can't apply) is dropped. Extension
+  lookups are named `ExtensionGSUB…` and `ExtensionGPOS…`, as contextual
+  ones are, since the two tables' names could clash. Of 582 tested fonts with
+  features, 579 then compile; feaLib can't express the other three (glyph
+  names with `;`, or a mark in two mark classes of one lookup).
 
 ## Not supported
 

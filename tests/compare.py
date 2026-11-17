@@ -128,6 +128,66 @@ FIXES += [
         "                    statementtype = feaast.MarkMarkPosStatement\n",
         "",
     ),
+    (  # pos or sub by the rule's table: tag each rule with its table...
+        "fontFeatures/ttLib/GTableUnparser.py",
+        "        return unparser(lookup)\n",
+        "        routine, deps = unparser(lookup)\n"
+        "        for rule in routine.rules:\n"
+        "            rule.table_stage = \"pos\" if self._table == \"GPOS\" else \"sub\"\n"
+        "        return routine, deps\n",
+    ),
+    (  # ...and use it, rather than the stage of the first lookup called
+        "fontFeatures/feaLib/Chaining.py",
+        "def _complex(self):\n    if self.stage == \"sub\":\n",
+        "def _complex(self):\n"
+        "    if (self.table_stage if hasattr(self, \"table_stage\") else self.stage) == \"sub\":\n",
+    ),
+    (
+        "fontFeatures/feaLib/Chaining.py",
+        "        # Fill in the blanks\n        if self.stage == \"sub\":\n",
+        "        # Fill in the blanks\n"
+        "        if (self.table_stage if hasattr(self, \"table_stage\") else self.stage) == \"sub\":\n",
+    ),
+    (  # ...including for rules without lookups, always "ignore sub" before
+        "fontFeatures/feaLib/Chaining.py",
+        "        return feaast.IgnoreSubstStatement(\n",
+        "        ignore = feaast.IgnoreSubstStatement\n"
+        "        if getattr(self, \"table_stage\", \"sub\") == \"pos\":\n"
+        "            ignore = feaast.IgnorePosStatement\n"
+        "        return ignore(\n",
+    ),
+    (  # nothing for a mark class without marks, which is never defined
+        "fontFeatures/feaLib/Attachment.py",
+        "    b = feaast.Block()\n    if self.is_cursive:\n",
+        "    b = feaast.Block()\n"
+        "    if not self.is_cursive and not self.marks:\n"
+        "        return b\n"
+        "    if self.is_cursive:\n",
+    ),
+    (  # skip a ligature input already defined in the lookup (first wins)
+        "fontFeatures/ttLib/GSUBUnparser.py",
+        "                    for x in lig.Component:\n"
+        "                        substarray.append(glyph(x))\n",
+        "                    for x in lig.Component:\n"
+        "                        substarray.append(glyph(x))\n"
+        "                    key = tuple(tuple(x) for x in substarray)\n"
+        "                    if key in seen:\n"
+        "                        continue\n"
+        "                    seen.add(key)\n",
+    ),
+    (
+        "fontFeatures/ttLib/GSUBUnparser.py",
+        "        for sub in lookup.SubTable:\n"
+        "            for first, ligatures in sub.ligatures.items():\n",
+        "        seen = set()\n"
+        "        for sub in lookup.SubTable:\n"
+        "            for first, ligatures in sub.ligatures.items():\n",
+    ),
+    (  # extension lookup names include the table, so GSUB and GPOS can't clash
+        "fontFeatures/ttLib/GTableUnparser.py",
+        "            name=self.getname(\"Extension\" + self.gensym()),\n",
+        "            name=self.getname(\"Extension\" + self._table + self.gensym()),\n",
+    ),
     (  # no script or language statements in aalt and size
         "fontFeatures/feaLib/FontFeatures.py",
         "            if lang:\n",
@@ -139,6 +199,8 @@ MODULES = {
     "fontFeatures/feaLib/Attachment.py": "fontFeatures.feaLib.Attachment",
     "fontFeatures/ttLib/GTableUnparser.py": "fontFeatures.ttLib.GTableUnparser",
     "fontFeatures/feaLib/FontFeatures.py": "fontFeatures.feaLib.FontFeatures",
+    "fontFeatures/feaLib/Chaining.py": "fontFeatures.feaLib.Chaining",
+    "fontFeatures/ttLib/GSUBUnparser.py": "fontFeatures.ttLib.GSUBUnparser",
 }
 
 
@@ -211,6 +273,9 @@ def apply_patches(plain=False):
     from fontFeatures.feaLib import FontFeatures
 
     fontFeatures.FontFeatures.asFeaAST = FontFeatures.asFeaAST
+    from fontFeatures.feaLib import Chaining
+
+    fontFeatures.Chaining.asFeaAST = Chaining.asFeaAST
 
 
 def reference_extract(font, out, plain):

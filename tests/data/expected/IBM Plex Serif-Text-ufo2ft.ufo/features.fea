@@ -3,7 +3,7 @@ table GDEF {
 } GDEF;
 
 
-lookup Extension4 {
+lookup ExtensionGPOS4 {
     lookupflag IgnoreMarks;
     ;
     pos a b -8;
@@ -29125,11 +29125,11 @@ lookup Extension4 {
     pos [K Kcommaaccent] [quotedblleft quoteleft] -12;
     pos [K Kcommaaccent] [guillemotright guilsinglright] -20;
     pos [K Kcommaaccent] [guillemotleft guilsinglleft] -40;
-} Extension4;
+} ExtensionGPOS4;
 
 feature kern {
     script DFLT;
     language dflt;
-            lookup Extension4;
+            lookup ExtensionGPOS4;
 
 } kern;

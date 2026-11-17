@@ -625,13 +625,11 @@ impl Writer<'_> {
                 precontext,
                 postcontext,
                 lookups,
+                gpos,
                 ..
             } => {
+                let verb = if *gpos { "pos" } else { "sub" };
                 if lookups.iter().any(|l| l.is_some()) {
-                    let verb = match self.ff.chain_stage(lookups, 0)? {
-                        Some("sub") => "sub",
-                        _ => "pos",
-                    };
                     // ChainContextSubstStatement / ChainContextPosStatement
                     let mut marked = String::new();
                     for (i, g) in input.iter().enumerate() {
@@ -650,11 +648,12 @@ impl Writer<'_> {
                     let res = with_context(precontext, &marked, postcontext);
                     Ok(Stmt::Text(format!("{verb} {res};")))
                 } else {
-                    // IgnoreSubstStatement
+                    // IgnoreSubstStatement, or IgnorePosStatement in a GPOS
+                    // lookup, where fontFeatures writes "ignore sub" too
                     let marked: Vec<String> =
                         input.iter().map(|g| format!("{}'", glyphref(g))).collect();
                     let res = with_context(precontext, &marked.join(" "), postcontext);
-                    Ok(Stmt::Text(format!("ignore sub {res};")))
+                    Ok(Stmt::Text(format!("ignore {verb} {res};")))
                 }
             }
         }
@@ -663,6 +662,11 @@ impl Writer<'_> {
     /// `Attachment.asFeaAST`
     fn attachment_ast(&self, att: &Attachment) -> Result<Stmt, Error> {
         let mut block = Vec::new();
+        if !att.is_cursive() && att.marks.is_empty() {
+            // a mark class without marks: its mark class is never defined
+            // (no markClass statement), so referencing it can't compile
+            return Ok(Stmt::Block(block));
+        }
         if att.is_cursive() {
             // Python iterates `set(bases) | set(marks)`, whose order depends
             // on PYTHONHASHSEED; entries then exits-only glyphs are used here.
