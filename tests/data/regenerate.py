@@ -11,6 +11,7 @@ expected files were produced with. It writes:
   package);
 - tests/data/stream/*.bin: bytecode for the assembly samples of extractor's
   tests/stream_test.py, compiled with fontTools;
+- tests/data/anchors/MarkAnchorFormat3.ttf: mark anchors in formats 1 and 3;
 - tests/data/filename_cases.json and codec_cases.json: unit-test cases for
   glyph file names and legacy name-record decoding;
 - src/agl.rs and src/codecs/: the Adobe Glyph List and Python's codec tables.
@@ -229,6 +230,48 @@ def write_codec_cases():
     (HERE / "codec_cases.json").write_text(json.dumps(cases) + "\n")
 
 
+def write_anchor_font():
+    """anchors/MarkAnchorFormat3.ttf: a mark-to-base lookup whose acutecomb
+    and base anchors are format 3 (with device tables) and whose gravecomb
+    anchor is format 1, for tests/anchors_test.rs (robotools/extractor#80)."""
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    names = [".notdef", "a", "acutecomb", "gravecomb"]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({0x61: "a", 0x301: "acutecomb", 0x300: "gravecomb"})
+    fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in names})
+    fb.setupHorizontalMetrics({n: (500, 0) for n in names})
+    fb.setupHorizontalHeader()
+    fb.setupNameTable({"familyName": "Mark Anchor Format 3", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(
+        fb.font,
+        """
+        table GDEF {
+            GlyphClassDef [a], , [acutecomb gravecomb], ;
+        } GDEF;
+        markClass acutecomb <anchor 0 500 <device 12 1> <device 12 -1>> @TOP;
+        markClass gravecomb <anchor 0 510> @TOP;
+        feature mark {
+            pos base a <anchor 250 520 <device 12 1> <device 12 -1>> mark @TOP;
+        } mark;
+        """,
+    )
+    st = fb.font["GPOS"].table.LookupList.Lookup[0].SubTable[0]
+    formats = {
+        g: r.MarkAnchor.Format
+        for g, r in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord)
+    }
+    assert formats == {"acutecomb": 3, "gravecomb": 1}, formats
+    out = HERE / "anchors"
+    out.mkdir(exist_ok=True)
+    fb.save(out / "MarkAnchorFormat3.ttf")
+
+
 def main():
     print("extractor", extractor.__version__, file=sys.stderr)
     expected = HERE / "expected"
@@ -252,6 +295,7 @@ def main():
     write_agl()
     write_codecs()
     write_codec_cases()
+    write_anchor_font()
 
 
 if __name__ == "__main__":

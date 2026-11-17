@@ -518,13 +518,15 @@ fn anchor_groups(t: &MarkAttachment, names: &GlyphOrder) -> Result<Vec<AnchorGro
     for (mi, record) in t.marks.mark_records().iter().enumerate() {
         let class = record.mark_class() as usize;
         grow(&mut groups, class + 1);
+        // extractor skips mark anchors that aren't format 1 ("Unexpected
+        // markAnchor format", robotools/extractor#80), though it keeps base
+        // anchors of any format; variable fonts use format 3 throughout, so
+        // their marks lost every anchor. Like base anchors, take the x and y
+        // of any format, dropping the contour point (format 2) and device or
+        // variation tables (format 3), which a UFO anchor can't hold.
         let anchor = record.mark_anchor(t.marks.offset_data())?;
-        if let AnchorTable::Format1(_) = anchor {
-            let glyph = mark_cov.get(mi).ok_or("mark coverage too short")?;
-            groups[class].1.insert(glyph.clone(), anchor_xy(&anchor));
-        } else {
-            eprintln!("  Unexpected markAnchor format.");
-        }
+        let glyph = mark_cov.get(mi).ok_or("mark coverage too short")?;
+        groups[class].1.insert(glyph.clone(), anchor_xy(&anchor));
     }
     Ok(groups)
 }
