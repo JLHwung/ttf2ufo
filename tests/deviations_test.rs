@@ -1,0 +1,74 @@
+//! Where ttf2ufo deliberately differs from extractufo 0.8.1, which fails or
+//! drops data on these fonts. tests/data/regenerate.py builds them.
+
+use ttf2ufo::plist::Value;
+use ttf2ufo::ufo::{Anchor, Ufo};
+
+fn extract(name: &str) -> Ufo {
+    let path = format!(
+        "{}/tests/data/deviations/{name}.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    ttf2ufo::extract(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn anchors(ufo: &Ufo, glyph: &str) -> Vec<Anchor> {
+    ufo.glyph(glyph).expect(glyph).anchors.clone()
+}
+
+fn anchor(x: i64, y: i64, name: &str) -> Anchor {
+    Anchor {
+        x,
+        y,
+        name: name.into(),
+    }
+}
+
+/// extractor 0.8.1 drops mark anchors that aren't format 1
+/// (robotools/extractor#80); base anchors of any format it keeps.
+#[test]
+fn mark_anchors_of_any_format() {
+    let ufo = extract("MarkAnchorFormat3");
+    assert_eq!(anchors(&ufo, "a"), [anchor(250, 520, "Anchor-0")]);
+    assert_eq!(anchors(&ufo, "acutecomb"), [anchor(0, 500, "_Anchor-0")]);
+    assert_eq!(anchors(&ufo, "gravecomb"), [anchor(0, 510, "_Anchor-0")]);
+}
+
+/// fontFeatures 1.9 crashes on a one-glyph class 0 (TypeError: 'set' object
+/// is not subscriptable, simoncozens/fontFeatures#75).
+#[test]
+fn one_glyph_class_0() {
+    let ufo = extract("Class0OneGlyph");
+    assert!(
+        ufo.features
+            .contains("sub a' lookup SingleSubstitution1 .notdef;"),
+        "{}",
+        ufo.features
+    );
+    let ufo = extract("PairClass0OneGlyph");
+    assert!(
+        ufo.features.contains("pos [a b] e -20;"),
+        "{}",
+        ufo.features
+    );
+}
+
+/// extractor 0.8.1 fails on a name record it can't decode; its master skips
+/// the record (robotools/extractor#78).
+#[test]
+fn undecodable_name_record_is_skipped() {
+    let ufo = extract("UndecodableName");
+    let Some(Value::Array(records)) = ufo.info.get("openTypeNameRecords") else {
+        panic!("no openTypeNameRecords");
+    };
+    let mac_arabic: Vec<_> = records
+        .iter()
+        .filter(|r| {
+            let Value::Dict(d) = r else { return false };
+            d.get("platformID") == Some(&Value::Int(1))
+                && d.get("encodingID") == Some(&Value::Int(4))
+        })
+        .collect();
+    assert!(mac_arabic.is_empty(), "{mac_arabic:?}");
+    assert_eq!(ufo.info.get("familyName"), Some(&Value::Str("Test".into())));
+}

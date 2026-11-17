@@ -1,5 +1,5 @@
-//! Extract a UFO from a TrueType font, byte-for-byte as ufo-extractor's
-//! `extractufo` (fontTools / ufoLib2) does.
+//! Extract a UFO from a TrueType font as ufo-extractor's `extractufo`
+//! (fontTools / ufoLib2) does, with some of its bugs fixed (see the README).
 //!
 //! [`extract`] reads the font into an in-memory [`Ufo`], which can then be
 //! written as a new UFO package or used to update an existing one:

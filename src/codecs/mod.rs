@@ -44,6 +44,28 @@ fn single(codec: &str) -> Option<&'static [u16; 256]> {
         .map(|(_, t)| t)
 }
 
+/// The syllable of an 8-byte EUC-KR make-up sequence: A4 D4, then A4 and a
+/// choseong, A4 and a jungseong, A4 and a jongseong (D4 for none).
+fn euc_kr_makeup(s: &[u8]) -> Option<char> {
+    if s[2] != 0xA4 || s[4] != 0xA4 || s[6] != 0xA4 {
+        return None;
+    }
+    let index = |table: &[u8; 30], b: u8| match b {
+        0xA1..=0xBE => Some(table[(b - 0xA1) as usize]).filter(|i| *i != 0xFF),
+        _ => None,
+    };
+    let cho = index(&tables::EUC_KR_CHOSEONG, s[3])?;
+    let jung = match s[5] {
+        0xBF..=0xD3 => s[5] - 0xBF,
+        _ => return None,
+    };
+    let jong = match s[7] {
+        0xD4 => 0,
+        b => index(&tables::EUC_KR_JONGSEONG, b)?,
+    };
+    char::from_u32(0xAC00 + cho as u32 * 588 + jung as u32 * 28 + jong as u32)
+}
+
 /// `bytes.decode(codec)` with strict errors, for the codecs in the tables.
 /// Returns `None` for any other codec.
 pub fn decode(codec: &str, bytes: &[u8]) -> Option<Result<String, Error>> {
@@ -60,6 +82,22 @@ pub fn decode(codec: &str, bytes: &[u8]) -> Option<Result<String, Error>> {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        if base == "euc_kr" && b == 0xA4 && bytes.get(i + 1) == Some(&0xD4) {
+            // a KS X 1001:1998 Annex 3 make-up sequence, as CPython decodes it
+            match bytes.get(i..i + 8).and_then(euc_kr_makeup) {
+                Some(c) => {
+                    out.push(c);
+                    i += 8;
+                    continue;
+                }
+                None => {
+                    return Some(Err(format!(
+                        "'{codec}' codec can't decode the make-up sequence in position {i}"
+                    )
+                    .into()));
+                }
+            }
+        }
         if lone[b as usize] != 0xFFFF {
             out.push(char::from_u32(lone[b as usize] as u32).unwrap());
             i += 1;

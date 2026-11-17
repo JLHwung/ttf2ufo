@@ -95,3 +95,13 @@ fn ibm_plex_fl() {
 fn ibm_plex_ufo2ft() {
     check("IBM Plex Serif-Text-ufo2ft", &[]);
 }
+
+#[test]
+fn cmap_format_2() {
+    check("Cmap2", &[]);
+}
+
+#[test]
+fn korean_makeup_name() {
+    check("KoreanMakeupName", &[]);
+}

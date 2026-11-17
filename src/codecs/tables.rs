@@ -36,3 +36,11 @@ pub static EXTENDED: &[Extended] = &[
     ("x_mac_korean_ttx", "euc_kr", &[(0x80, '\u{A0}'), (0x81, '\u{20A9}'), (0x82, '\u{2014}'), (0x83, '\u{A9}'), (0xFE, '\u{2122}'), (0xFF, '\u{2026}')]),
     ("x_mac_simp_chinese_ttx", "gb2312", &[(0x80, '\u{FC}'), (0xA0, '\u{A0}'), (0xFD, '\u{A9}'), (0xFE, '\u{2122}'), (0xFF, '\u{2026}')]),
 ];
+
+/// EUC-KR make-up sequences: the choseong index for bytes A1..BE
+/// (0xFF: none).
+pub static EUC_KR_CHOSEONG: [u8; 30] = [0, 1, 0xFF, 2, 0xFF, 0xFF, 3, 4, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 6, 7, 8, 0xFF, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+
+/// EUC-KR make-up sequences: the jongseong index for bytes A1..BE
+/// (0xFF: none); A4 D4 is no jongseong.
+pub static EUC_KR_JONGSEONG: [u8; 30] = [1, 2, 3, 4, 5, 6, 7, 0xFF, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 0xFF, 18, 19, 20, 21, 22, 0xFF, 23, 24, 25, 26, 27];

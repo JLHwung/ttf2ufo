@@ -670,13 +670,6 @@ impl<'a> Unparser<'a> {
                                 .filter(|g| coverage.contains(*g) && seen.insert((*g).clone()))
                                 .cloned()
                                 .collect();
-                            if ix2 == 0 && second.len() == 1 {
-                                // Python indexes the class-0 set: TypeError.
-                                return Err(
-                                    "PairPos class 2 #0 with a single glyph cannot be unparsed"
-                                        .into(),
-                                );
-                            }
                             let kind = RuleKind::Positioning {
                                 glyphs: vec![first, second.clone()],
                                 valuerecords: vec![vr1, vr2],
@@ -1019,16 +1012,12 @@ fn input_class(
 }
 
 /// `classes[c]` for a backtrack, lookahead or later input slot of a
-/// contextual format 2 rule.
+/// contextual format 2 rule. fontFeatures 1.9 keeps class 0 as a set, which
+/// crashes on a one-glyph class 0 (simoncozens/fontFeatures#75); here it is
+/// a list in glyph order, as the fix proposed there makes it.
 fn class_of(classes: &IndexMap<u16, Vec<String>>, c: u16) -> Result<Vec<String>, Error> {
-    let glyphs = classes
+    classes
         .get(&c)
         .cloned()
-        .ok_or_else(|| Error::from(format!("class {c} is not defined in the ClassDef")))?;
-    if c == 0 && glyphs.len() == 1 {
-        // Class 0 is a Python set here, and Chaining's glyphref indexes a
-        // one-glyph class: TypeError.
-        return Err("contextual rule with a one-glyph class 0 cannot be unparsed".into());
-    }
-    Ok(glyphs)
+        .ok_or_else(|| format!("class {c} is not defined in the ClassDef").into())
 }

@@ -20,8 +20,9 @@ use model::FontFeatures;
 use tables::GdefInfo;
 use unparse::Unparser;
 
-/// Decompile the font's GSUB and GPOS tables into feature code, byte-for-byte
-/// as `fontFeatures.ttLib.unparse(font).asFea()` does.
+/// Decompile the font's GSUB and GPOS tables into feature code as
+/// `fontFeatures.ttLib.unparse(font).asFea()` does, but in a stable order and
+/// without its crash on a one-glyph class 0 (simoncozens/fontFeatures#75).
 pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Error> {
     let has_gsub = font.table_data(Tag::new(b"GSUB")).is_some();
     let has_gpos = font.table_data(Tag::new(b"GPOS")).is_some();

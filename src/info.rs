@@ -232,7 +232,21 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             .get(start..start + r.length() as usize)
             .ok_or("bad name record")?
             .to_vec();
-        let s = decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw)?;
+        // A record that doesn't decode is skipped, as on extractor's master
+        // (robotools/extractor#78); 0.8.1 fails on it.
+        let s = match decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!(
+                    "  Skipping name record {} ({}, {}, {}): {e}",
+                    r.name_id().to_u16(),
+                    r.platform_id(),
+                    r.encoding_id(),
+                    r.language_id()
+                );
+                continue;
+            }
+        };
         let key = (
             r.name_id().to_u16(),
             r.platform_id(),

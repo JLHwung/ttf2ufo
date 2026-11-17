@@ -11,7 +11,8 @@ expected files were produced with. It writes:
   package);
 - tests/data/stream/*.bin: bytecode for the assembly samples of extractor's
   tests/stream_test.py, compiled with fontTools;
-- tests/data/anchors/MarkAnchorFormat3.ttf: mark anchors in formats 1 and 3;
+- tests/data/fonts/Cmap2.ttf, fonts/KoreanMakeupName.ttf and
+  tests/data/deviations/*.ttf: small test fonts built with fontTools;
 - tests/data/filename_cases.json and codec_cases.json: unit-test cases for
   glyph file names and legacy name-record decoding;
 - src/agl.rs and src/codecs/: the Adobe Glyph List and Python's codec tables.
@@ -192,6 +193,31 @@ def write_codecs():
             items.append("(0x%02X, '\\u{%X}')" % (key[0], ord(value)))
         lines.append('    ("%s", "%s", &[%s]),' % (name, base, ", ".join(items)))
     lines.append("];")
+
+    # euc_kr decodes KS X 1001:1998 Annex 3 make-up sequences, A4 D4 then
+    # A4 <choseong> A4 <jungseong> A4 <jongseong>, to one syllable; take the
+    # choseong and jongseong indexes for bytes A1..BE from the decoder.
+    def syllable(cho, jong):
+        try:
+            s = bytes([0xA4, 0xD4, 0xA4, cho, 0xA4, 0xBF, 0xA4, jong]).decode("euc_kr")
+        except UnicodeDecodeError:
+            return None
+        return ord(s) - 0xAC00
+
+    cho = [syllable(b, 0xD4) for b in range(0xA1, 0xBF)]
+    jong = [syllable(0xA1, b) for b in range(0xA1, 0xBF)]
+    lines += [
+        "",
+        "/// EUC-KR make-up sequences: the choseong index for bytes A1..BE",
+        "/// (0xFF: none).",
+        "pub static EUC_KR_CHOSEONG: [u8; 30] = [%s];"
+        % ", ".join("0xFF" if s is None else str(s // 588) for s in cho),
+        "",
+        "/// EUC-KR make-up sequences: the jongseong index for bytes A1..BE",
+        "/// (0xFF: none); A4 D4 is no jongseong.",
+        "pub static EUC_KR_JONGSEONG: [u8; 30] = [%s];"
+        % ", ".join("0xFF" if s is None else str(s % 28) for s in jong),
+    ]
     (out / "tables.rs").write_text("\n".join(lines) + "\n")
 
 
@@ -227,29 +253,95 @@ def write_codec_cases():
             except UnicodeDecodeError:
                 text = None
             cases.append([codec, b.hex(), text])
+        if codec in ("euc_kr", "x_mac_korean_ttx"):
+            # KS X 1001 make-up sequences, mostly with jamo in range
+            def jamo(lo, hi):
+                return rng.randrange(lo, hi + 1) if rng.random() < 0.9 else rng.randrange(0xA1, 0xFF)
+
+            for _ in range(100):
+                parts = []
+                for _ in range(rng.randrange(1, 4)):
+                    parts.append(rng.choice(valid))
+                    parts.append(bytes([
+                        0xA4, 0xD4, 0xA4, jamo(0xA1, 0xBE), 0xA4, jamo(0xBF, 0xD3),
+                        0xA4, rng.choice([0xD4, jamo(0xA1, 0xBE)]),
+                    ]))
+                b = b"".join(parts)
+                if rng.random() < 0.1:  # sometimes cut short
+                    b = b[: rng.randrange(1, len(b))]
+                try:
+                    text = b.decode(codec)
+                except UnicodeDecodeError:
+                    text = None
+                cases.append([codec, b.hex(), text])
     (HERE / "codec_cases.json").write_text(json.dumps(cases) + "\n")
 
 
-def write_anchor_font():
-    """anchors/MarkAnchorFormat3.ttf: a mark-to-base lookup whose acutecomb
-    and base anchors are format 3 (with device tables) and whose gravecomb
-    anchor is format 1, for tests/anchors_test.rs (robotools/extractor#80)."""
+def _small_font(names, cmap, fea=None):
+    """A minimal TrueType font (empty glyphs) for the hand-built test fonts."""
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-    names = [".notdef", "a", "acutecomb", "gravecomb"]
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder(names)
-    fb.setupCharacterMap({0x61: "a", 0x301: "acutecomb", 0x300: "gravecomb"})
+    fb.setupCharacterMap(cmap)
     fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in names})
     fb.setupHorizontalMetrics({n: (500, 0) for n in names})
     fb.setupHorizontalHeader()
-    fb.setupNameTable({"familyName": "Mark Anchor Format 3", "styleName": "Regular"})
+    fb.setupNameTable({"familyName": "Test", "styleName": "Regular"})
     fb.setupOS2()
     fb.setupPost()
-    addOpenTypeFeaturesFromString(
-        fb.font,
+    if fea:
+        addOpenTypeFeaturesFromString(fb.font, fea)
+    return fb.font
+
+
+def write_test_fonts():
+    """Hand-built test fonts.
+
+    fonts/ (compared with extractufo by tests/golden_test.rs):
+    - Cmap2.ttf: a format 2 cmap subtable on the Windows Unicode platform;
+    - KoreanMakeupName.ttf: Korean name records (3, 5) and (1, 3) with a
+      KS X 1001 Annex 3 make-up sequence.
+
+    deviations/ (where ttf2ufo deliberately differs from extractufo 0.8.1,
+    checked by tests/deviations_test.rs):
+    - MarkAnchorFormat3.ttf: mark anchors in formats 1 and 3
+      (robotools/extractor#80);
+    - Class0OneGlyph.ttf, PairClass0OneGlyph.ttf: a one-glyph class 0 in a
+      chaining and a pair positioning rule (simoncozens/fontFeatures#75);
+    - UndecodableName.ttf: a name record that doesn't decode
+      (robotools/extractor#78).
+    """
+    from fontTools.ttLib.tables import otTables as ot
+    from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+    from fontTools.ttLib.tables._n_a_m_e import NameRecord
+
+    fonts = HERE / "fonts"
+    deviations = HERE / "deviations"
+    deviations.mkdir(exist_ok=True)
+
+    font = _small_font([".notdef", "A", "B", "uni8141"], {})
+    sub = CmapSubtable.newSubtable(2)
+    sub.platformID, sub.platEncID, sub.language = 3, 1, 0
+    sub.cmap = {0x41: "A", 0x42: "B", 0x8141: "uni8141"}
+    font["cmap"].tables = [sub]
+    font.save(fonts / "Cmap2.ttf")
+
+    font = _small_font([".notdef"], {})
+    makeup = bytes([0xA4, 0xD4, 0xA4, 0xA1, 0xA4, 0xBF, 0xA4, 0xD4])  # U+AC00
+    for platform, encoding, language in [(3, 5, 0x412), (1, 3, 23)]:
+        rec = NameRecord()
+        rec.nameID, rec.platformID, rec.platEncID, rec.langID = 1, platform, encoding, language
+        rec.string = b"Test " + makeup
+        font["name"].names.append(rec)
+    assert {r.toUnicode() for r in font["name"].names if r.nameID == 1} == {"Test", "Test \uac00"}
+    font.save(fonts / "KoreanMakeupName.ttf")
+
+    font = _small_font(
+        [".notdef", "a", "acutecomb", "gravecomb"],
+        {0x61: "a", 0x301: "acutecomb", 0x300: "gravecomb"},
         """
         table GDEF {
             GlyphClassDef [a], , [acutecomb gravecomb], ;
@@ -261,19 +353,62 @@ def write_anchor_font():
         } mark;
         """,
     )
-    st = fb.font["GPOS"].table.LookupList.Lookup[0].SubTable[0]
-    formats = {
-        g: r.MarkAnchor.Format
-        for g, r in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord)
-    }
+    st = font["GPOS"].table.LookupList.Lookup[0].SubTable[0]
+    formats = {g: r.MarkAnchor.Format for g, r in zip(st.MarkCoverage.glyphs, st.MarkArray.MarkRecord)}
     assert formats == {"acutecomb": 3, "gravecomb": 1}, formats
-    out = HERE / "anchors"
-    out.mkdir(exist_ok=True)
-    fb.save(out / "MarkAnchorFormat3.ttf")
+    font.save(deviations / "MarkAnchorFormat3.ttf")
+
+    names = [".notdef", "a", "b", "c", "d", "e"]
+    cmap = {ord(n): n for n in names[1:]}
+    font = _small_font(names, cmap, """
+        lookup single { sub a by b; } single;
+        lookup chain { sub a' lookup single b; } chain;
+        feature ccmp { lookup chain; } ccmp;
+        """)
+    # lookup 1 becomes ChainContextSubst format 2 whose rule's lookahead is
+    # class 0, holding only .notdef
+    st = ot.ChainContextSubst()
+    st.Format = 2
+    st.Coverage = ot.Coverage()
+    st.Coverage.glyphs = ["a"]
+    st.BacktrackClassDef, st.InputClassDef, st.LookAheadClassDef = ot.ClassDef(), ot.ClassDef(), ot.ClassDef()
+    st.BacktrackClassDef.classDefs = {}
+    st.InputClassDef.classDefs = {"a": 1}
+    st.LookAheadClassDef.classDefs = {g: 1 for g in names[1:]}
+    rule = ot.ChainSubClassRule()
+    rule.Backtrack, rule.Input, rule.LookAhead = [], [], [0]
+    rec = ot.SubstLookupRecord()
+    rec.SequenceIndex, rec.LookupListIndex = 0, 0
+    rule.SubstLookupRecord = [rec]
+    classset = ot.ChainSubClassSet()
+    classset.ChainSubClassRule = [rule]
+    st.ChainSubClassSet = [None, classset]
+    font["GSUB"].table.LookupList.Lookup[1].SubTable = [st]
+    font.save(deviations / "Class0OneGlyph.ttf")
+
+    font = _small_font(names, cmap, """
+        @A = [a b];
+        @B = [.notdef a b c d];
+        feature kern { pos @A @B -50; } kern;
+        """)
+    # class 2 #0 holds only "e"; give it a value
+    st = font["GPOS"].table.LookupList.Lookup[0].SubTable[0]
+    assert st.Format == 2
+    st.Class1Record[st.ClassDef1.classDefs.get("a", 0)].Class2Record[0].Value1.XAdvance = -20
+    font.save(deviations / "PairClass0OneGlyph.ttf")
+
+    font = _small_font([".notdef"], {})
+    rec = NameRecord()
+    # Mac Arabic: fontTools has no codec for it and falls back to ASCII
+    rec.nameID, rec.platformID, rec.platEncID, rec.langID = 1, 1, 4, 12
+    rec.string = b"\xc7\xe1"
+    font["name"].names.append(rec)
+    font.save(deviations / "UndecodableName.ttf")
 
 
 def main():
     print("extractor", extractor.__version__, file=sys.stderr)
+    write_test_fonts()
     expected = HERE / "expected"
     expected.mkdir(exist_ok=True)
     for font in sorted((HERE / "fonts").glob("*.ttf")):
@@ -295,7 +430,6 @@ def main():
     write_agl()
     write_codecs()
     write_codec_cases()
-    write_anchor_font()
 
 
 if __name__ == "__main__":

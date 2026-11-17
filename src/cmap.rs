@@ -79,7 +79,25 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
         let encoding = record.encoding_id();
         let mut map = IndexMap::new();
         let mut uvs = None;
-        match cmap.subtable(i as u16)? {
+        // fontTools decodes a subtable only when it's read, and only Unicode
+        // subtables (and format 14) ever are: others can't fail extraction.
+        let unicode = is_unicode(platform, encoding);
+        let subtable = match cmap.subtable(i as u16) {
+            Ok(t) => t,
+            Err(_) if !unicode => {
+                out.push(Subtable {
+                    platform,
+                    encoding,
+                    map,
+                    uvs,
+                });
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        match subtable {
+            CmapSubtable::Format14(t) => uvs = Some(uvs_records(&t)?),
+            _ if !unicode => {}
             CmapSubtable::Format0(t) => {
                 for (code, gid) in t.glyph_id_array().iter().enumerate() {
                     insert(&mut map, code as u32, *gid as u32);
@@ -142,15 +160,15 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
                     }
                 }
             }
-            CmapSubtable::Format14(t) => uvs = Some(uvs_records(&t)?),
+            CmapSubtable::Format2(t) => decode_format2(t.offset_data().as_bytes(), &mut map)?,
             other => {
-                if is_unicode(platform, encoding) {
-                    return Err(format!(
-                        "cmap subtable format {} is not supported",
-                        format_of(&other)
-                    )
-                    .into());
-                }
+                // fontTools has no decoder for formats 8 and 10 either, and
+                // fails reading them (AttributeError: cmap)
+                return Err(format!(
+                    "cmap subtable format {} is not supported",
+                    format_of(&other)
+                )
+                .into());
             }
         }
         out.push(Subtable {
@@ -161,6 +179,69 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
         });
     }
     Ok(out)
+}
+
+/// fontTools' `cmap_format_2.decompile`: a high-byte mapping. Each first
+/// byte selects a sub-header; sub-header 0 maps single bytes, the others map
+/// the second byte of two-byte codes.
+fn decode_format2(table: &[u8], map: &mut IndexMap<u32, u32>) -> Result<(), Error> {
+    const BAD: &str = "bad cmap format 2 subtable";
+    let u16_at = |data: &[u8], at: usize| -> Result<u16, Error> {
+        Ok(u16::from_be_bytes(
+            data.get(at..at + 2).ok_or(BAD)?.try_into()?,
+        ))
+    };
+    let length = (u16_at(table, 2)? as usize).min(table.len());
+    let data = &table[..length];
+    let keys: Vec<usize> = (0..256)
+        .map(|i| Ok(u16_at(data, 6 + 2 * i)? as usize / 8))
+        .collect::<Result<_, Error>>()?;
+    // (firstCode, idDelta, glyphIndexArray) per sub-header
+    const SUBHEADERS: usize = 6 + 512;
+    let max = keys.iter().copied().max().unwrap_or(0);
+    let mut subheaders = Vec::with_capacity(max + 1);
+    for i in 0..=max {
+        let pos = SUBHEADERS + 8 * i;
+        let first = u16_at(data, pos)? as usize;
+        let count = u16_at(data, pos + 2)? as usize;
+        let delta = u16_at(data, pos + 4)? as i16 as i64;
+        let range_offset = u16_at(data, pos + 6)? as usize;
+        let start = pos + 8 + range_offset - 2;
+        let glyphs: Vec<u16> = data
+            .get(start..)
+            .unwrap_or_default()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(count)
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
+        subheaders.push((first, count, delta, glyphs));
+    }
+    let glyph = |glyphs: &[u16], index: usize, delta: i64| -> Result<u32, Error> {
+        let gi = *glyphs.get(index).ok_or(BAD)? as i64;
+        Ok(if gi == 0 {
+            0
+        } else {
+            (gi + delta).rem_euclid(0x10000) as u32
+        })
+    };
+    for (first_byte, &key) in keys.iter().enumerate() {
+        let (first, count, delta, glyphs) = &subheaders[key];
+        if key == 0 {
+            if first_byte < *first || first_byte >= first + count {
+                continue;
+            }
+            let gid = glyph(glyphs, first_byte - first, *delta)?;
+            insert(map, first_byte as u32, gid);
+        } else {
+            for offset in 0..*count {
+                let gid = glyph(glyphs, offset, *delta)?;
+                insert(map, (first_byte * 256 + first + offset) as u32, gid);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn format_of(t: &CmapSubtable) -> u16 {

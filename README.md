@@ -1,8 +1,9 @@
 # ttf2ufo
 
-Extract a UFO from a TrueType font, byte-for-byte as
+Extract a UFO from a TrueType font, as
 [ufo-extractor](https://github.com/robotools/extractor)'s `extractufo` 0.8.1
-does (fontTools 4.61, ufoLib2, fontFeatures 1.9).
+does (fontTools 4.61, ufoLib2, fontFeatures 1.9), with some of its bugs fixed
+(see [Differences from extractufo](#differences-from-extractufo)).
 
 ```sh
 ttf2ufo Font.ttf                 # writes Font.ttf.ufo, like extractufo
@@ -58,25 +59,28 @@ Everything `extractufo` writes for a TrueType font:
 - `kerning.plist` and `groups.plist` from GPOS pair positioning (or `kern`);
 - `features.fea`, a port of fontFeatures' `unparse(font).asFea()`.
 
+## Differences from extractufo
+
+- Mark anchors are kept whatever their anchor format; extractufo drops those
+  that aren't format 1, which in variable fonts is all of them
+  ([robotools/extractor#80](https://github.com/robotools/extractor/issues/80)).
+- A name record that can't be decoded is skipped; extractufo 0.8.1 fails
+  ([robotools/extractor#78](https://github.com/robotools/extractor/issues/78)).
+- `features.fea` is the same for every run. fontFeatures iterates Python
+  sets of glyph names, so extractufo's order of `pos cursive` rules, and of
+  the glyphs of class 0 in contextual format 2 rules, changes with
+  `PYTHONHASHSEED`; ttf2ufo uses glyph order. A one-glyph class 0, which
+  crashes extractufo, is written as that glyph
+  ([simoncozens/fontFeatures#75](https://github.com/simoncozens/fontFeatures/issues/75)).
+
 ## Not supported
 
-These stop with an error instead of producing output that could differ from
-extractufo's:
-
-- CFF-flavored (`.otf`) fonts;
-- a cmap format 2 subtable on a Unicode platform;
-- an EUC-KR name record using a KS X 1001 Annex 3 make-up sequence.
+CFF-flavored (`.otf`) fonts stop with an error.
 
 Where extractufo itself fails, ttf2ufo fails too rather than writing a UFO:
 for example point-matched components, a non-ASCII OS/2 vendor ID, cmap
 formats 8 and 10 on a Unicode platform, strings that are not valid in XML,
 cyclic components, and unnamed lookups in a feaLib `Debg` table.
-
-extractufo's own output is not reproducible in two places, because
-fontFeatures iterates Python sets of glyph names (their order depends on
-`PYTHONHASHSEED`): the order of `pos cursive` rules, and the glyph order of a
-class-0 glyph class with two to five glyphs in a contextual format 2 rule.
-ttf2ufo writes these in glyph order.
 
 ## Tests
 
@@ -88,22 +92,21 @@ ttf2ufo writes these in glyph order.
   byte with extractufo's output for the same font;
 - `tests/features_test.rs`: `features.fea` alone, reporting the first line
   that differs;
+- `tests/deviations_test.rs`: the fonts where ttf2ufo deliberately differs
+  from extractufo;
 - unit tests for the Python behaviors that leak into the output (float
   `repr`, CPython set iteration order, tuple hashing, legacy name-record
   codecs, glyph file names), checked against values generated with
   CPython 3.14 and fontTools.
 
-`tests/compare.py` compares ttf2ufo with extractufo on any fonts. Pass
-`--plain`: ttf2ufo matches unpatched extractufo, apart from the set orders
-above. Without it, extractufo is patched with upstream fixes that ttf2ufo
-does not make (robotools/extractor#78 and #80, simoncozens/fontFeatures#75),
-so fonts those fixes touch differ. extractufo is slow, so the hashes of its
-output are cached in `~/.cache/ttf2ufo`, per font and per version of the
-reference packages:
+`tests/compare.py` compares ttf2ufo with extractufo on any fonts, with
+extractufo patched to make the same fixes as ttf2ufo (`--plain` for
+unpatched). extractufo is slow, so the hashes of its output are cached in
+`~/.cache/ttf2ufo`, per font and per version of the reference packages:
 
 ```sh
 cargo build --release
-/path/to/reference/python tests/compare.py --plain --list fonts.txt
+/path/to/reference/python tests/compare.py --list fonts.txt
 ```
 
 `tests/data/regenerate.py` rebuilds the expected outputs, the generated

@@ -1,0 +1,34 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>public.glyphOrder</key>
+    <array>
+      <string>.notdef</string>
+      <string>A</string>
+      <string>B</string>
+      <string>uni8141</string>
+    </array>
+    <key>public.openTypeHeadModified</key>
+    <string>2026/11/17 05:27:06</string>
+    <key>public.openTypePostUnderlinePosition</key>
+    <integer>0</integer>
+    <key>public.truetype.instructions</key>
+    <dict>
+      <key>formatVersion</key>
+      <string>1</string>
+      <key>maxFunctionDefs</key>
+      <integer>0</integer>
+      <key>maxInstructionDefs</key>
+      <integer>0</integer>
+      <key>maxStackElements</key>
+      <integer>0</integer>
+      <key>maxStorage</key>
+      <integer>0</integer>
+      <key>maxTwilightPoints</key>
+      <integer>0</integer>
+      <key>maxZones</key>
+      <integer>2</integer>
+    </dict>
+  </dict>
+</plist>
