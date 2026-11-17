@@ -10,7 +10,6 @@ use super::model::{
     Attachment, FeatRef, FontFeatures, Ref, Routine, Rule, RuleKind, Slot, ValueRecord,
     sub_lookup_type,
 };
-use super::tables::GdefInfo;
 use crate::Error;
 
 const SHIFT: &str = "    ";
@@ -387,6 +386,41 @@ fn partition_routine(ff: &mut FontFeatures, rid: usize) -> Result<Option<Vec<usi
     Ok(Some(all))
 }
 
+/// Put every routine a chaining rule references before that routine, as
+/// feaLib needs: a depth-first pass over `order`, which keeps an order that
+/// is already right unchanged. fontFeatures' `reorderAndResolve` can leave a
+/// referenced lookup after its user.
+fn references_first(ff: &FontFeatures, order: Vec<usize>) -> Vec<usize> {
+    fn visit(
+        ff: &FontFeatures,
+        rid: usize,
+        present: &HashSet<usize>,
+        seen: &mut HashSet<usize>,
+        out: &mut Vec<usize>,
+    ) {
+        if !seen.insert(rid) {
+            return;
+        }
+        for rule in &ff.arena[rid].rules {
+            if let RuleKind::Chaining { lookups, .. } = &rule.kind {
+                for r in lookups.iter().flatten().flatten() {
+                    if present.contains(&r.routine) {
+                        visit(ff, r.routine, present, seen, out);
+                    }
+                }
+            }
+        }
+        out.push(rid);
+    }
+    let present: HashSet<usize> = order.iter().copied().collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(order.len());
+    for rid in order {
+        visit(ff, rid, &present, &mut seen, &mut out);
+    }
+    out
+}
+
 /// `reorderAndResolve`
 fn reorder_and_resolve(ff: &mut FontFeatures) -> Result<Vec<usize>, Error> {
     ff.resolve_all_routines();
@@ -436,7 +470,6 @@ fn reorder_and_resolve(ff: &mut FontFeatures) -> Result<Vec<usize>, Error> {
 
 struct Writer<'a> {
     ff: &'a mut FontFeatures,
-    gdef: &'a GdefInfo,
     st: FeaState,
 }
 
@@ -659,13 +692,10 @@ impl Writer<'_> {
             }
         } else {
             for (pos, glyphs) in sort_by_anchor(&att.bases) {
-                let mut kind = "base";
-                if att.has_font && self.gdef.is_mark(&glyphs[0])? {
-                    kind = "mark";
-                }
-                if att.force_markmark {
-                    kind = "mark";
-                }
+                // The lookup type decides, not the base glyph's GDEF class:
+                // fontFeatures writes `pos mark` for a mark glyph in a
+                // mark-to-base lookup, which FEA can't mix with `pos base`.
+                let kind = if att.force_markmark { "mark" } else { "base" };
                 block.push(Stmt::MarkPos {
                     kind,
                     glyphs: glyphref(&glyphs),
@@ -803,7 +833,7 @@ fn substitution_ast(rule: &Rule) -> Result<Stmt, Error> {
 }
 
 /// `FontFeatures.asFea()` (`asFeaAST(do_gdef=True).asFea()`).
-pub fn as_fea(ff: &mut FontFeatures, gdef: &GdefInfo) -> Result<String, Error> {
+pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
     let mut statements: Vec<Stmt> = Vec::new();
 
     // add_language_system_statements / hoist_languages
@@ -819,6 +849,15 @@ pub fn as_fea(ff: &mut FontFeatures, gdef: &GdefInfo) -> Result<String, Error> {
                 count += 1;
                 langs.push(lang.clone());
             }
+        }
+    }
+    // feaLib requires "languagesystem DFLT dflt", if present, to come first
+    if let Some(i) = scripts.get_index_of("DFLT") {
+        scripts.move_index(i, 0);
+        let langs = &mut scripts[0];
+        if let Some(j) = langs.iter().position(|l| l == "dflt") {
+            let dflt = langs.remove(j);
+            langs.insert(0, dflt);
         }
     }
     if count >= 2 {
@@ -881,10 +920,10 @@ pub fn as_fea(ff: &mut FontFeatures, gdef: &GdefInfo) -> Result<String, Error> {
     }
 
     let new_routines = reorder_and_resolve(ff)?;
+    let new_routines = references_first(ff, new_routines);
 
     let mut w = Writer {
         ff,
-        gdef,
         st: FeaState::default(),
     };
 
@@ -913,8 +952,16 @@ pub fn as_fea(ff: &mut FontFeatures, gdef: &GdefInfo) -> Result<String, Error> {
 
     for (tag, refs) in &w.ff.features {
         for r in refs {
+            if w.ff.arena[r.routine].rules.is_empty() {
+                continue; // no lookup block was written for it
+            }
             let mut body = Vec::new();
-            if let Some((script, lang)) = r.languages.first() {
+            // FEA allows no script or language statements in aalt and size
+            let languages = r
+                .languages
+                .first()
+                .filter(|_| !matches!(tag.as_str(), "aalt" | "size"));
+            if let Some((script, lang)) = languages {
                 body.push(Stmt::Text(format!("script {};", script.trim())));
                 body.push(Stmt::Text(format!("language {};", lang.trim())));
             }

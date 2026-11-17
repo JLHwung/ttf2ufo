@@ -69,10 +69,76 @@ FIXES = [
         "        classes[0] = [g for g in font.getGlyphOrder() if g not in a]\n",
     ),
 ]
+# features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
+FIXES += [
+    (  # "languagesystem DFLT dflt" must come first
+        "fontFeatures/feaLib/FontFeatures.py",
+        "    for s, entry in self.scripts_and_languages.items():\n",
+        "    order = dict(self.scripts_and_languages)\n"
+        "    if \"DFLT\" in order:\n"
+        "        order = {\"DFLT\": order.pop(\"DFLT\"), **order}\n"
+        "        if \"dflt\" in order[\"DFLT\"]:\n"
+        "            order[\"DFLT\"] = [\"dflt\"] + [l for l in order[\"DFLT\"] if l != \"dflt\"]\n"
+        "    for s, entry in order.items():\n",
+    ),
+    (  # referenced lookups before their users
+        "fontFeatures/feaLib/FontFeatures.py",
+        "    newRoutines = [self.routines[i] for i in reorderAndResolve(self)]\n",
+        "    newRoutines = _references_first([self.routines[i] for i in reorderAndResolve(self)])\n",
+    ),
+    (
+        "fontFeatures/feaLib/FontFeatures.py",
+        "def asFeaAST(self, do_gdef=True):\n",
+        "def _references_first(routines):\n"
+        "    from fontFeatures import Chaining\n"
+        "\n"
+        "    present = {id(r) for r in routines}\n"
+        "    seen, out = set(), []\n"
+        "\n"
+        "    def visit(routine):\n"
+        "        if id(routine) in seen:\n"
+        "            return\n"
+        "        seen.add(id(routine))\n"
+        "        for rule in routine.rules:\n"
+        "            if isinstance(rule, Chaining):\n"
+        "                for lookuplist in rule.lookups:\n"
+        "                    for ref in lookuplist or []:\n"
+        "                        if id(ref.routine) in present:\n"
+        "                            visit(ref.routine)\n"
+        "        out.append(routine)\n"
+        "\n"
+        "    for routine in routines:\n"
+        "        visit(routine)\n"
+        "    return out\n"
+        "\n"
+        "\n"
+        "def asFeaAST(self, do_gdef=True):\n",
+    ),
+    (  # no references to lookups without rules, which aren't written
+        "fontFeatures/feaLib/FontFeatures.py",
+        "            # Putting each routine in its own feature saves problems...\n",
+        "            if not routine.routine.rules:\n"
+        "                continue\n"
+        "            # Putting each routine in its own feature saves problems...\n",
+    ),
+    (  # mark-to-base lookups write pos base for every base glyph
+        "fontFeatures/feaLib/Attachment.py",
+        "            if self.font:\n"
+        "                if categorize_glyph(self.font, base[0][0])[0] == \"mark\":\n"
+        "                    statementtype = feaast.MarkMarkPosStatement\n",
+        "",
+    ),
+    (  # no script or language statements in aalt and size
+        "fontFeatures/feaLib/FontFeatures.py",
+        "            if lang:\n",
+        "            if lang and k not in (\"aalt\", \"size\"):\n",
+    ),
+]
 MODULES = {
     "extractor/formats/opentype.py": "extractor.formats.opentype",
     "fontFeatures/feaLib/Attachment.py": "fontFeatures.feaLib.Attachment",
     "fontFeatures/ttLib/GTableUnparser.py": "fontFeatures.ttLib.GTableUnparser",
+    "fontFeatures/feaLib/FontFeatures.py": "fontFeatures.feaLib.FontFeatures",
 }
 
 
@@ -117,11 +183,10 @@ def manifest(ufo):
     }
 
 
-def reference_extract(font, out, plain):
-    """Run extractufo, patched, on font into the UFO package out."""
+def apply_patches(plain=False):
+    """Patch the imported extractor and fontFeatures in place (see FIXES)."""
     import extractor
     import fontFeatures
-    import ufoLib2
 
     for name, (file, src) in patched_sources(plain).items():
         module = sys.modules[name]
@@ -143,16 +208,31 @@ def reference_extract(font, out, plain):
 
     extractor._extractFunctions["OTF"] = opentype.extractFontFromOpenType
     fontFeatures.Attachment.asFeaAST = Attachment.asFeaAST
+    from fontFeatures.feaLib import FontFeatures
+
+    fontFeatures.FontFeatures.asFeaAST = FontFeatures.asFeaAST
+
+
+def reference_extract(font, out, plain):
+    """Run extractufo, patched, on font into the UFO package out."""
+    import extractor
+    import ufoLib2
+
+    apply_patches(plain)
     ufo = ufoLib2.Font()
     extractor.extractUFO(font, ufo)
     ufo.save(out, structure="package")
 
 
-def run_reference(font, plain, timeout, save=None):
-    """{"files": manifest} or {"error": message}, from a fresh process."""
+CHANGED = "the reference changed during the run"
+
+
+def run_reference(font, plain, timeout, reference, save=None):
+    """{"files": manifest} or {"error": message}, from a fresh process that
+    checks it still has the `reference` fingerprint."""
     with tempfile.TemporaryDirectory() as tmp:
         out = save or os.path.join(tmp, "ref.ufo")
-        cmd = [sys.executable, "-I", __file__, "--reference-worker", font, out]
+        cmd = [sys.executable, "-I", __file__, "--reference-worker", font, out, reference]
         if plain:
             cmd.append("--plain")
         env = dict(os.environ, PYTHONHASHSEED="0")
@@ -160,6 +240,8 @@ def run_reference(font, plain, timeout, save=None):
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return {"error": f"timed out after {timeout}s"}
+        if r.returncode == 3:
+            return {"error": CHANGED}
         if r.returncode:
             # extractor prints the traceback of the cause, then raises its own
             # ExtractorError ("There was an error reading the OTF file")
@@ -202,11 +284,14 @@ def main():
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per extractufo run")
     parser.add_argument("--keep", help="save both UFOs of differing fonts here")
-    parser.add_argument("--reference-worker", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--reference-worker", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.reference_worker:
-        reference_extract(*args.reference_worker, args.plain)
+        font, out, reference = args.reference_worker
+        if fingerprint(args.plain) != reference:
+            sys.exit(3)  # this script or the packages changed since the start
+        reference_extract(font, out, args.plain)
         return
 
     fonts = list(args.fonts)
@@ -218,7 +303,8 @@ def main():
         parser.error(f"{args.ttf2ufo} not found; run cargo build --release")
 
     cache_root = Path(os.environ.get("TTF2UFO_CACHE", Path.home() / ".cache/ttf2ufo"))
-    cache = cache_root / "extractufo" / fingerprint(args.plain)
+    reference = fingerprint(args.plain)
+    cache = cache_root / "extractufo" / reference
     cache.mkdir(parents=True, exist_ok=True)
 
     def one(font):
@@ -227,7 +313,9 @@ def main():
         if entry.exists():
             ref = json.loads(entry.read_text())
         else:
-            ref = run_reference(font, args.plain, args.timeout)
+            ref = run_reference(font, args.plain, args.timeout, reference)
+            if ref.get("error") == CHANGED:
+                sys.exit(f"{CHANGED}; nothing more cached, rerun it")
             if not ref.get("error", "").startswith("timed out"):
                 entry.write_text(json.dumps(ref, indent=0, sort_keys=True))
         status, detail = compare(ref, run_ttf2ufo(args.ttf2ufo, font))
@@ -237,16 +325,19 @@ def main():
             (dest / "font.txt").write_text(font + "\n")
             for name in ["ref.ufo", "rs.ufo"]:
                 subprocess.run(["rm", "-rf", str(dest / name)])
-            run_reference(font, args.plain, args.timeout, save=str(dest / "ref.ufo"))
+            run_reference(font, args.plain, args.timeout, reference, save=str(dest / "ref.ufo"))
             run_ttf2ufo(args.ttf2ufo, font, save=str(dest / "rs.ufo"))
             detail += f" (kept in {dest})"
         return font, status, detail
 
     counts = {}
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(args.jobs)
+    try:
         for font, status, detail in pool.map(one, fonts):
             counts[status] = counts.get(status, 0) + 1
             print(f"{status} {font}" + (f": {detail}" if detail else ""), flush=True)
+    finally:
+        pool.shutdown(cancel_futures=True)
     print(", ".join(f"{n} {s}" for s, n in sorted(counts.items())), f"(cache: {cache})")
 
 

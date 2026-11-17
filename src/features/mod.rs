@@ -40,5 +40,5 @@ pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Er
         let gpos = font.gpos()?;
         Unparser::new(&mut ff, names, &gdef, "GPOS", debg.as_ref()).unparse_gpos(&gpos)?;
     }
-    fea::as_fea(&mut ff, &gdef)
+    fea::as_fea(&mut ff)
 }

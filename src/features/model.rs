@@ -55,8 +55,6 @@ pub struct Attachment {
     pub fullname: String,
     pub bases: IndexMap<String, (i32, i32)>,
     pub marks: IndexMap<String, (i32, i32)>,
-    /// Whether the rule was given `font=` (mark-to-base / mark-to-mark).
-    pub has_font: bool,
     pub force_markmark: bool,
 }
 

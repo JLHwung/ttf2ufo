@@ -6,9 +6,10 @@
 Requires ufo-extractor 0.8.1 (with fontFeatures) and ufoLib2, which is what the
 expected files were produced with. It writes:
 
-- tests/data/expected/<font>.ufo for every tests/data/fonts/*.ttf, exactly as
-  `extractufo` does (extractor.extractUFO into a ufoLib2 Font, saved as a
-  package);
+- tests/data/expected/<font>.ufo for every tests/data/fonts/*.ttf, as
+  `extractufo` writes it (extractor.extractUFO into a ufoLib2 Font, saved as a
+  package) with the fixes ttf2ufo makes applied to extractor and fontFeatures
+  (tests/compare.py's patches);
 - tests/data/stream/*.bin: bytecode for the assembly samples of extractor's
   tests/stream_test.py, compiled with fontTools;
 - tests/data/fonts/Cmap2.ttf, fonts/KoreanMakeupName.ttf and
@@ -284,6 +285,9 @@ def _small_font(names, cmap, fea=None):
     from fontTools.pens.ttGlyphPen import TTGlyphPen
 
     fb = FontBuilder(1000, isTTF=True)
+    # fixed timestamps, so that regenerating gives the same files
+    fb.updateHead(created=0x7C25_9DC0, modified=0x7C25_9DC0)
+    fb.font.recalcTimestamp = False
     fb.setupGlyphOrder(names)
     fb.setupCharacterMap(cmap)
     fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in names})
@@ -408,6 +412,10 @@ def write_test_fonts():
 
 def main():
     print("extractor", extractor.__version__, file=sys.stderr)
+    sys.path.insert(0, str(HERE.parent))
+    import compare
+
+    compare.apply_patches()
     write_test_fonts()
     expected = HERE / "expected"
     expected.mkdir(exist_ok=True)

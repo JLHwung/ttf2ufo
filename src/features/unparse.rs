@@ -707,7 +707,6 @@ impl<'a> Unparser<'a> {
             fullname: "cursive_entry_cursive_exit".into(),
             bases: entries,
             marks: exits,
-            has_font: false,
             force_markmark: false,
         };
         b.rules.push(self.rule(RuleKind::Attachment(att)));
@@ -768,7 +767,6 @@ impl<'a> Unparser<'a> {
                 base_name: prefix,
                 bases,
                 marks,
-                has_font: true,
                 force_markmark: mark_to_mark,
             };
             b.rules.push(self.rule(RuleKind::Attachment(att)));

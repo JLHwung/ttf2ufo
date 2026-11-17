@@ -9045,43 +9045,31 @@ lookup Extension13 {
 } Extension13;
 
 feature aalt {
-    script DFLT;
-    language dflt;
             lookup SingleSubstitution1;
 
 } aalt;
 
 feature aalt {
-    script cyrl;
-    language dflt;
             lookup SingleSubstitution1;
 
 } aalt;
 
 feature aalt {
-    script latn;
-    language dflt;
             lookup SingleSubstitution1;
 
 } aalt;
 
 feature aalt {
-    script DFLT;
-    language dflt;
             lookup AlternateSubstitution2;
 
 } aalt;
 
 feature aalt {
-    script cyrl;
-    language dflt;
             lookup AlternateSubstitution2;
 
 } aalt;
 
 feature aalt {
-    script latn;
-    language dflt;
             lookup AlternateSubstitution2;
 
 } aalt;

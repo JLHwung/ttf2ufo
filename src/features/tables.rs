@@ -2,8 +2,6 @@
 //! GDEF data it looks at. Coverage and ClassDef reading is shared with the
 //! kerning extraction, in [`crate::otl`].
 
-use std::collections::HashMap;
-
 use indexmap::IndexMap;
 use read_fonts::tables::gdef::Gdef;
 use read_fonts::{FontRef, TableProvider};
@@ -38,13 +36,11 @@ pub fn invert_class_def(
     classes
 }
 
-/// The parts of GDEF that the unparser and `categorize_glyph` read. Each is
-/// `Err` when reading it would fail in Python (missing table or subtable).
+/// The parts of GDEF that the unparser reads. Each is `Err` when reading it
+/// would fail in Python (missing table or subtable).
 pub struct GdefInfo {
-    pub glyph_class: Result<HashMap<String, u16>, String>,
     pub mark_attach: Result<IndexMap<String, u16>, String>,
     pub mark_glyph_sets: Result<Vec<Vec<String>>, String>,
-    pub present: bool,
 }
 
 impl GdefInfo {
@@ -53,18 +49,9 @@ impl GdefInfo {
         let Some(gdef) = gdef else {
             let missing = "the font has no GDEF table".to_string();
             return GdefInfo {
-                glyph_class: Err(missing.clone()),
                 mark_attach: Err(missing.clone()),
                 mark_glyph_sets: Err(missing),
-                present: false,
             };
-        };
-        let glyph_class = match gdef.original_glyph_class_def() {
-            None => Err("GDEF has no GlyphClassDef".to_string()),
-            Some(cd) => cd
-                .map_err(|e| e.to_string())
-                .and_then(|cd| class_defs(names, &cd).map_err(|e| e.to_string()))
-                .map(|d| d.into_iter().collect()),
         };
         let mark_attach = match gdef.original_mark_attach_class_def() {
             None => Err("GDEF has no MarkAttachClassDef".to_string()),
@@ -86,22 +73,8 @@ impl GdefInfo {
             }),
         };
         GdefInfo {
-            glyph_class,
             mark_attach,
             mark_glyph_sets,
-            present: true,
         }
-    }
-
-    /// `fontFeatures.utils.categorize_glyph(font, name)[0] == "mark"`
-    pub fn is_mark(&self, glyph: &str) -> Result<bool, Error> {
-        if !self.present {
-            return Ok(false);
-        }
-        let classes = self
-            .glyph_class
-            .as_ref()
-            .map_err(|e| Error::from(e.clone()))?;
-        Ok(classes.get(glyph) == Some(&3))
     }
 }

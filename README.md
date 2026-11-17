@@ -72,6 +72,13 @@ Everything `extractufo` writes for a TrueType font:
   `PYTHONHASHSEED`; ttf2ufo uses glyph order. A one-glyph class 0, which
   crashes extractufo, is written as that glyph
   ([simoncozens/fontFeatures#75](https://github.com/simoncozens/fontFeatures/issues/75)).
+- More `features.fea` files compile with feaLib: `aalt` and `size` get no
+  `script` or `language` statements
+  ([simoncozens/fontFeatures#64](https://github.com/simoncozens/fontFeatures/issues/64)),
+  `languagesystem DFLT dflt` comes first, lookups are defined before the
+  contextual lookups that use them, features don't reference lookups without
+  rules (such as mark-to-ligature, which isn't unparsed), and mark-to-base
+  lookups use `pos base` even for a base glyph that GDEF calls a mark.
 
 ## Not supported
 
