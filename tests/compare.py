@@ -79,6 +79,11 @@ FIXES += [
         "        fsSelection = [i for i in fsSelection if i in (1, 2, 3, 4)]\n",
         "        fsSelection = [i for i in fsSelection if i in (1, 2, 3, 4, 7, 8, 9)]\n",
     ),
+    (  # the sample text is name ID 19; 20 is the PostScript CID findfont name
+        "extractor/formats/opentype.py",
+        "        openTypeNameSampleText=_priorityOrder(20),\n",
+        "        openTypeNameSampleText=_priorityOrder(19),\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

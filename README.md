@@ -92,6 +92,8 @@ Everything `extractufo` writes for a TrueType font:
   extractufo leaves them out or gets them wrong:
   - `openTypeOS2Selection` keeps `fsSelection` bits 7–9 (USE_TYPO_METRICS,
     WWS, OBLIQUE); extractufo keeps only bits 1–4.
+  - `openTypeNameSampleText` is name ID 19; extractufo reads ID 20, the
+    PostScript CID findfont name.
 
 ## Not supported
 

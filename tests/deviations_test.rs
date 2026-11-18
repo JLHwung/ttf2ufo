@@ -84,3 +84,14 @@ fn fs_selection_bits_7_to_9() {
         Some(&Value::Array(bits))
     );
 }
+
+/// The sample text is name ID 19; extractor reads ID 20, the PostScript CID
+/// findfont name.
+#[test]
+fn sample_text_is_name_id_19() {
+    let ufo = extract("SampleTextName");
+    assert_eq!(
+        ufo.info.get("openTypeNameSampleText"),
+        Some(&Value::Str("Sample text".into()))
+    );
+}

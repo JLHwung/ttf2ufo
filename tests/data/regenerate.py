@@ -317,7 +317,9 @@ def write_test_fonts():
       chaining and a pair positioning rule (simoncozens/fontFeatures#75);
     - UndecodableName.ttf: a name record that doesn't decode
       (robotools/extractor#78);
-    - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops.
+    - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops;
+    - SampleTextName.ttf: name IDs 19 (sample text) and 20, which extractor
+      takes for the sample text.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -416,6 +418,11 @@ def write_test_fonts():
     font["OS/2"].version = 4
     font["OS/2"].fsSelection = 1 << 6 | 1 << 1 | 1 << 7 | 1 << 8 | 1 << 9
     font.save(deviations / "FsSelectionBits.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["name"].setName("Sample text", 19, 3, 1, 0x409)
+    font["name"].setName("CIDFindfontName", 20, 3, 1, 0x409)
+    font.save(deviations / "SampleTextName.ttf")
 
 
 def main():

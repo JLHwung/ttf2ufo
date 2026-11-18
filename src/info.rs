@@ -298,7 +298,8 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         ("openTypeNamePreferredFamilyName", vec![16]),
         ("openTypeNamePreferredSubfamilyName", vec![17]),
         ("openTypeNameCompatibleFullName", vec![18]),
-        ("openTypeNameSampleText", vec![20]),
+        // name ID 19; extractor reads 20, the PostScript CID findfont name
+        ("openTypeNameSampleText", vec![19]),
         ("openTypeNameWWSFamilyName", vec![21]),
         ("openTypeNameWWSSubfamilyName", vec![22]),
     ];
