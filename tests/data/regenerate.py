@@ -328,7 +328,9 @@ def write_test_fonts():
       OVERLAP_COMPOUND on the first of two components, where extractor
       takes the last component's flag;
     - KernCoverage.ttf: 'kern' subtables that add up, override, or aren't
-      horizontal, which extractor all merges, the last value winning.
+      horizontal, which extractor all merges, the last value winning;
+    - LigatureCarets.ttf: GDEF ligature carets in each CaretValue format,
+      mixed, missing, and on a glyph name FEA can't write.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -501,6 +503,44 @@ def write_test_fonts():
         st.coverage, st.kernTable = coverage, pairs
         font["kern"].kernTables.append(st)
     font.save(deviations / "KernCoverage.ttf")
+
+    names = [".notdef", "f_i", "f_f_i", "c_t", "mixed", "empty", "semi;lig"]
+    font = _small_font(names, {})
+    carets = {
+        "f_i": [(1, 300)],
+        "f_f_i": [(1, 250), (3, 500)],
+        "c_t": [(2, 3)],
+        "mixed": [(1, 100), (2, 4)],  # FEA can't mix them
+        "empty": [],
+        "semi;lig": [(1, 100)],
+    }
+    lcl = ot.LigCaretList()
+    lcl.Coverage = ot.Coverage()
+    lcl.Coverage.glyphs = list(carets)
+    lcl.LigGlyph = []
+    for values in carets.values():
+        lig = ot.LigGlyph()
+        lig.CaretValue = []
+        for fmt, value in values:
+            cv = ot.CaretValue()
+            cv.Format = fmt
+            if fmt == 2:
+                cv.CaretValuePoint = value
+            else:
+                cv.Coordinate = value
+            if fmt == 3:
+                cv.DeviceTable = ot.Device()
+                cv.DeviceTable.StartSize = cv.DeviceTable.EndSize = 12
+                cv.DeviceTable.DeltaFormat = 1
+                cv.DeviceTable.DeltaValue = [1]
+            lig.CaretValue.append(cv)
+        lcl.LigGlyph.append(lig)
+    font["GDEF"] = newTable("GDEF")
+    font["GDEF"].table = gdef = ot.GDEF()
+    gdef.Version = 0x00010000
+    gdef.GlyphClassDef = gdef.AttachList = gdef.MarkAttachClassDef = None
+    gdef.LigCaretList = lcl
+    font.save(deviations / "LigatureCarets.ttf")
 
 
 def main():

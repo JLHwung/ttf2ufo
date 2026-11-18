@@ -118,6 +118,10 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     across subtables unless one has the override bit, as OpenType does;
     extractufo merges every subtable, a later value replacing an earlier
     one.
+  - GDEF ligature carets are written to `features.fea`'s GDEF block, as
+    `LigatureCaretByPos` (CaretValue formats 1 and 3; FEA has no device
+    tables there) or `LigatureCaretByIndex` (format 2); a ligature whose
+    carets mix the two is left out.
 
 ## Not supported
 

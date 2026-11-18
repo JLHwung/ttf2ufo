@@ -6,11 +6,11 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use read_fonts::tables::gdef::Gdef;
+use read_fonts::tables::gdef::{CaretValue, Gdef};
 use read_fonts::tables::layout::{ClassDef, CoverageTable};
 use read_fonts::{FontRef, TableProvider};
 
-use super::model::{G, Syms};
+use super::model::{G, LigCaret, Syms};
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
 use crate::otl::{coverage_gids, glyph_category, glyph_class_def};
@@ -129,6 +129,37 @@ impl Classes {
                 .collect()
         }))
     }
+}
+
+/// GDEF's ligature carets, in LigCaretList order. A ligature without
+/// carets, or whose carets mix positions (formats 1 and 3) and contour
+/// points (format 2), which FEA can't write, is left out.
+pub(crate) fn lig_carets(font: &FontRef, syms: &mut Syms) -> Result<Vec<(G, LigCaret)>, Error> {
+    let Ok(gdef) = font.gdef() else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = gdef.lig_caret_list() else {
+        return Ok(Vec::new());
+    };
+    let list = list?;
+    let glyphs = coverage_glyphs(syms, &list.coverage()?)?;
+    let mut out = Vec::new();
+    for (glyph, lig) in glyphs.into_iter().zip(list.lig_glyphs().iter()) {
+        let (mut pos, mut index) = (Vec::new(), Vec::new());
+        for caret in lig?.caret_values().iter() {
+            match caret? {
+                CaretValue::Format1(c) => pos.push(c.coordinate()),
+                CaretValue::Format2(c) => index.push(c.caret_value_point_index()),
+                CaretValue::Format3(c) => pos.push(c.coordinate()),
+            }
+        }
+        match (pos.is_empty(), index.is_empty()) {
+            (false, true) => out.push((glyph, LigCaret::ByPos(pos))),
+            (true, false) => out.push((glyph, LigCaret::ByIndex(index))),
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// The parts of GDEF that the unparser reads. Each is `Err` when reading it

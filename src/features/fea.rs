@@ -12,8 +12,8 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, G, Ref, Routine, Rule, RuleKind, Slot, Syms, ValueRecord,
-    sub_lookup_type,
+    Attachment, FeatRef, FontFeatures, G, LigCaret, Ref, Routine, Rule, RuleKind, Slot, Syms,
+    ValueRecord, sub_lookup_type,
 };
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
@@ -955,7 +955,35 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         }
         out.push(']');
     }
-    out.push_str(";\n} GDEF;\n");
+    out.push(';');
+    // ligature carets, which fontFeatures leaves out
+    for (glyph, carets) in &ff.lig_carets {
+        if !fea_expressible(ff.syms.name(*glyph)) {
+            continue;
+        }
+        out.push_str("\n    ");
+        out.push_str(match carets {
+            LigCaret::ByPos(_) => "LigatureCaretByPos ",
+            LigCaret::ByIndex(_) => "LigatureCaretByIndex ",
+        });
+        ff.syms.write(&mut out, *glyph);
+        match carets {
+            LigCaret::ByPos(values) => {
+                for &value in values {
+                    out.push(' ');
+                    int(&mut out, value);
+                }
+            }
+            LigCaret::ByIndex(values) => {
+                for &value in values {
+                    out.push(' ');
+                    int(&mut out, value);
+                }
+            }
+        }
+        out.push(';');
+    }
+    out.push_str("\n} GDEF;\n");
 
     // Partition routines by rule type.
     let mut chaining: Vec<bool> = ff

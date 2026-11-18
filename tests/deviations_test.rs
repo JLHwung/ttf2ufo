@@ -184,3 +184,17 @@ fn kern_coverage() {
     let expected: Dict = [("A".to_string(), Value::Dict(a))].into_iter().collect();
     assert_eq!(ufo.kerning, expected);
 }
+
+/// fontFeatures leaves GDEF ligature carets out of features.fea.
+#[test]
+fn ligature_carets() {
+    let ufo = extract("LigatureCarets");
+    let gdef = "table GDEF {
+    GlyphClassDef [], [], [], [];
+    LigatureCaretByPos f_i 300;
+    LigatureCaretByPos f_f_i 250 500;
+    LigatureCaretByIndex c_t 3;
+} GDEF;
+";
+    assert!(ufo.features.contains(gdef), "{}", ufo.features);
+}

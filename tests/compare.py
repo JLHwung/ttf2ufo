@@ -165,6 +165,35 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # GDEF ligature carets: read them...
+        "fontFeatures/ttLib/GDEFUnparser.py",
+        "        if self.table.GlyphClassDef is not None:\n",
+        "        if self.table.LigCaretList is not None:\n"
+        "            carets = self.ff.scratch[\"ligatureCarets\"] = []\n"
+        "            caretList = self.table.LigCaretList\n"
+        "            for glyph, lig in zip(caretList.Coverage.glyphs, caretList.LigGlyph):\n"
+        "                formats = {cv.Format for cv in lig.CaretValue}\n"
+        "                if formats == {2}:\n"
+        "                    values = [cv.CaretValuePoint for cv in lig.CaretValue]\n"
+        "                    carets.append((glyph, True, values))\n"
+        "                elif formats and 2 not in formats:\n"
+        "                    values = [cv.Coordinate for cv in lig.CaretValue]\n"
+        "                    carets.append((glyph, False, values))\n"
+        "        if self.table.GlyphClassDef is not None:\n",
+    ),
+    (  # ...and write them after GlyphClassDef
+        "fontFeatures/feaLib/FontFeatures.py",
+        "        ff.statements.append(gdef)\n",
+        "        for glyph, byIndex, values in self.scratch.get(\"ligatureCarets\", []):\n"
+        "            if not re.fullmatch(r\"[A-Za-z_+*:.^~!][A-Za-z0-9_.+*:^~!/-]*\", glyph):\n"
+        "                continue\n"
+        "            if byIndex:\n"
+        "                statement = feaast.LigatureCaretByIndexStatement\n"
+        "            else:\n"
+        "                statement = feaast.LigatureCaretByPosStatement\n"
+        "            gdef.statements.append(statement(feaast.GlyphName(glyph), values))\n"
+        "        ff.statements.append(gdef)\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

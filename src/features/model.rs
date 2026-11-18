@@ -284,6 +284,20 @@ pub struct FontFeatures<'a> {
     pub features: IndexMap<String, Vec<FeatRef>>,
     /// `ff.glyphclasses`: glyph -> GDEF category, from `GDEFUnparser`.
     pub glyphclasses: Vec<(G, &'static str)>,
+    /// GDEF ligature carets, in LigCaretList order (fontFeatures leaves
+    /// them out).
+    pub lig_carets: Vec<(G, LigCaret)>,
+}
+
+/// The carets of one ligature, as FEA can write them: all by position
+/// (CaretValue formats 1 and 3, the device table of 3 dropped) or all by
+/// contour point (format 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LigCaret {
+    /// `LigatureCaretByPos`
+    ByPos(Vec<i16>),
+    /// `LigatureCaretByIndex`
+    ByIndex(Vec<u16>),
 }
 
 impl<'a> FontFeatures<'a> {
@@ -295,6 +309,7 @@ impl<'a> FontFeatures<'a> {
             routines: Vec::new(),
             features: IndexMap::new(),
             glyphclasses: Vec::new(),
+            lig_carets: Vec::new(),
         }
     }
 
