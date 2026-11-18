@@ -303,6 +303,67 @@ FIXES += [
         "        ff.statements.append(f)\n"
         "    return ff\n",
     ),
+    (  # the BASE table: read it...
+        "extractor/formats/opentype.py",
+        "def _feaNames(source, nameID, statement, *args):\n",
+        "def _baseAxes(source):\n"
+        "    import fontTools.feaLib.ast as feaast\n"
+        "\n"
+        '    if "BASE" not in source:\n'
+        "        return []\n"
+        "    out = []\n"
+        '    table = source["BASE"].table\n'
+        "    for vertical, axis in ((False, table.HorizAxis), (True, table.VertAxis)):\n"
+        "        if axis is None or axis.BaseTagList is None or axis.BaseScriptList is None:\n"
+        "            continue\n"
+        "        tags = [t.rstrip() for t in axis.BaseTagList.BaselineTag]\n"
+        "        scripts, minmax = [], []\n"
+        "        for record in axis.BaseScriptList.BaseScriptRecord:\n"
+        "            script = record.BaseScript\n"
+        "            if script is None or script.BaseValues is None:\n"
+        "                continue\n"
+        "            values = script.BaseValues\n"
+        "            coords = values.BaseCoord\n"
+        "            if values.DefaultIndex >= len(tags) or len(coords) != len(tags):\n"
+        "                continue\n"
+        "            if any(c is None for c in coords):\n"
+        "                continue\n"
+        "            name = record.BaseScriptTag.rstrip()\n"
+        "            default = tags[values.DefaultIndex]\n"
+        "            scripts.append((name, default, [c.Coordinate for c in coords]))\n"
+        '            languages = [("dflt", script.DefaultMinMax)]\n'
+        "            for lang in script.BaseLangSysRecord or []:\n"
+        "                languages.append((lang.BaseLangSysTag.rstrip(), lang.MinMax))\n"
+        "            for language, mm in languages:\n"
+        "                if mm is None or mm.MinCoord is None or mm.MaxCoord is None:\n"
+        "                    continue\n"
+        "                minmax.append(\n"
+        "                    (name, language, mm.MinCoord.Coordinate, mm.MaxCoord.Coordinate)\n"
+        "                )\n"
+        "        if tags and scripts:\n"
+        "            baseAxis = feaast.BaseAxis(tags, scripts, vertical)\n"
+        "            baseAxis.minmax = minmax\n"
+        "            out.append(baseAxis)\n"
+        "    return out\n"
+        "\n"
+        "\n"
+        "def _feaNames(source, nameID, statement, *args):\n"
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "        ff.scratch[\"featureParams\"] = _featureParams(source)\n",
+        "        ff.scratch[\"featureParams\"] = _featureParams(source)\n"
+        "        ff.scratch[\"baseAxes\"] = _baseAxes(source)\n",
+    ),
+    (  # ...and write it after the GDEF block
+        "fontFeatures/feaLib/FontFeatures.py",
+        "        ff.statements.append(gdef)\n",
+        "        ff.statements.append(gdef)\n"
+        "    if self.scratch.get(\"baseAxes\"):\n"
+        "        base = feaast.TableBlock(\"BASE\")\n"
+        "        base.statements.extend(self.scratch[\"baseAxes\"])\n"
+        "        ff.statements.append(base)\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

@@ -13,8 +13,8 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret, Ref, Routine, Rule,
-    RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
+    Attachment, BaseAxis, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret, Ref, Routine,
+    Rule, RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
 };
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
@@ -95,6 +95,32 @@ impl Block {
         pad(out, self.indent);
         out.push_str("};\n");
     }
+}
+
+/// `BaseAxis.asFea` at one level of indentation.
+fn base_axis_fea(axis: &BaseAxis) -> String {
+    let direction = if axis.vertical { "Vert" } else { "Horiz" };
+    let scripts: Vec<String> = axis
+        .scripts
+        .iter()
+        .map(|(script, tag, coords)| {
+            let coords: Vec<String> = coords.iter().map(i16::to_string).collect();
+            format!("{script} {tag} {}", coords.join(" "))
+        })
+        .collect();
+    let minmax: Vec<String> = axis
+        .minmax
+        .iter()
+        .map(|(script, lang, min, max)| {
+            format!("\n{direction}Axis.MinMax {script} {lang} {min}, {max};")
+        })
+        .collect();
+    format!(
+        "{direction}Axis.BaseTagList {};\n    {direction}Axis.BaseScriptList {};{}",
+        axis.tags.join(" "),
+        scripts.join(", "),
+        minmax.join("\n")
+    )
 }
 
 /// `name` (or `sizemenuname`) statements for the records of a name ID.
@@ -1071,6 +1097,17 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         out.push(';');
     }
     out.push_str("\n} GDEF;\n");
+    // the BASE table, which fontFeatures leaves out, as feaLib's BaseAxis
+    // writes it (MinMax lines unindented, blank lines between them)
+    if !ff.base_axes.is_empty() {
+        top.statement(&mut out);
+        out.push_str("table BASE {");
+        for axis in &ff.base_axes {
+            out.push_str("\n    ");
+            out.push_str(&base_axis_fea(axis));
+        }
+        out.push_str("\n} BASE;\n");
+    }
 
     // Partition routines by rule type.
     let mut chaining: Vec<bool> = ff

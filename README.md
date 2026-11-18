@@ -127,6 +127,11 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     `cv01`–`cv99`, and `parameters` and `sizemenuname` for `size`, which
     gets a feature block of its own when it has no lookups. Names are the
     Windows Unicode and Mac Roman records, which feaLib reads.
+  - The BASE table, which fontFeatures leaves out, is written to a
+    `table BASE` block: baseline tags, the scripts with a coordinate for
+    each, and their MinMax records. FEA can't write a script without
+    baseline values, a MinMax without both coordinates, feature MinMax
+    records, or BaseCoord formats 2 and 3 beyond the coordinate.
 
 ## Not supported
 

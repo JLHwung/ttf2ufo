@@ -8,12 +8,13 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
+use read_fonts::tables::base::MinMax;
 use read_fonts::tables::gdef::{CaretValue, Gdef};
 use read_fonts::tables::layout::{ClassDef, CoverageTable, FeatureParams as ReadParams};
 use read_fonts::types::Tag;
-use read_fonts::{FontRef, TableProvider};
+use read_fonts::{FontRef, ReadError, TableProvider};
 
-use super::model::{FeatureParams, G, LigCaret, Syms};
+use super::model::{BaseAxis, FeatureParams, G, LigCaret, Syms};
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
 use crate::info::fea_names;
@@ -241,6 +242,83 @@ pub(crate) fn feature_params(font: &FontRef) -> Result<IndexMap<String, FeatureP
                 }
             };
             out.insert(tag, params);
+        }
+    }
+    Ok(out)
+}
+
+/// The BASE table's axes as FEA can write them: a script needs BaseValues
+/// with a coordinate per baseline tag, and a MinMax both coordinates; other
+/// scripts and MinMax records are left out, as are an axis's FeatMinMax
+/// records and what BaseCoord formats 2 and 3 add to the coordinate. An
+/// axis without baseline tags or scripts is left out.
+pub(crate) fn base_axes(font: &FontRef) -> Result<Vec<BaseAxis>, Error> {
+    if font.table_data(Tag::new(b"BASE")).is_none() {
+        return Ok(Vec::new());
+    }
+    let base = font.base()?;
+    let tag = |t: Tag| tag_str(t).trim_end().to_string();
+    let mut out = Vec::new();
+    for (vertical, axis) in [(false, base.horiz_axis()), (true, base.vert_axis())] {
+        let Some(axis) = axis else { continue };
+        let axis = axis?;
+        let Some(tags) = axis.base_tag_list() else {
+            continue;
+        };
+        if axis.base_script_list_offset().is_null() {
+            continue;
+        }
+        let tags: Vec<String> = tags?.baseline_tags().iter().map(|t| tag(t.get())).collect();
+        let list = axis.base_script_list()?;
+        let mut scripts = Vec::new();
+        let mut minmax = Vec::new();
+        for record in list.base_script_records() {
+            if record.base_script_offset().is_null() {
+                continue;
+            }
+            let script = record.base_script(list.offset_data())?;
+            let Some(values) = script.base_values() else {
+                continue;
+            };
+            let values = values?;
+            let offsets = values.base_coord_offsets();
+            let default = values.default_baseline_index() as usize;
+            if default >= tags.len()
+                || offsets.len() != tags.len()
+                || offsets.iter().any(|o| o.get().is_null())
+            {
+                continue;
+            }
+            let coords = values
+                .base_coords()
+                .iter()
+                .map(|c| c.map(|c| c.coordinate()))
+                .collect::<Result<Vec<i16>, _>>()?;
+            let name = tag(record.base_script_tag());
+            scripts.push((name.clone(), tags[default].clone(), coords));
+            let mut add =
+                |language: String, mm: Option<Result<MinMax, ReadError>>| -> Result<(), Error> {
+                    let Some(mm) = mm else { return Ok(()) };
+                    let mm = mm?;
+                    if let (Some(min), Some(max)) = (mm.min_coord(), mm.max_coord()) {
+                        minmax.push((name.clone(), language, min?.coordinate(), max?.coordinate()));
+                    }
+                    Ok(())
+                };
+            add("dflt".into(), script.default_min_max())?;
+            for lang in script.base_lang_sys_records() {
+                let mm =
+                    (!lang.min_max_offset().is_null()).then(|| lang.min_max(script.offset_data()));
+                add(tag(lang.base_lang_sys_tag()), mm)?;
+            }
+        }
+        if !tags.is_empty() && !scripts.is_empty() {
+            out.push(BaseAxis {
+                vertical,
+                tags,
+                scripts,
+                minmax,
+            });
         }
     }
     Ok(out)

@@ -231,3 +231,20 @@ fn feature_params() {
         assert!(ufo.features.contains(expected), "{}", ufo.features);
     }
 }
+
+/// fontFeatures leaves the BASE table out of features.fea.
+#[test]
+fn base_table() {
+    let ufo = extract("BaseTable");
+    let base = "table BASE {
+    HorizAxis.BaseTagList ideo romn;
+    HorizAxis.BaseScriptList hani ideo -120 0, latn romn -120 0;
+HorizAxis.MinMax latn dflt -300, 900;
+
+HorizAxis.MinMax latn TRK -310, 910;
+    VertAxis.BaseTagList ideo romn;
+    VertAxis.BaseScriptList hani ideo 0 120;
+} BASE;
+";
+    assert!(ufo.features.contains(base), "{}", ufo.features);
+}

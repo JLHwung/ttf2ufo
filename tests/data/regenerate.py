@@ -18,6 +18,7 @@ expected files were produced with. It writes:
   glyph file names and legacy name-record decoding;
 - src/agl.rs and src/codecs/: the Adobe Glyph List and Python's codec tables.
 """
+import copy
 import shutil
 import sys
 from pathlib import Path
@@ -332,7 +333,8 @@ def write_test_fonts():
     - LigatureCarets.ttf: GDEF ligature carets in each CaretValue format,
       mixed, missing, and on a glyph name FEA can't write;
     - FeatureParams.ttf: ssXX, cvXX and size feature parameters, with names
-      that need escaping, which fontFeatures leaves out.
+      that need escaping, which fontFeatures leaves out;
+    - BaseTable.ttf: a BASE table, with records FEA can and can't write.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -583,6 +585,37 @@ def write_test_fonts():
             record.Feature.FeatureParams.Version = 0
             record.Feature.FeatureParams.UINameID = 0
     font.save(deviations / "FeatureParams.ttf")
+
+    font = _small_font([".notdef"], {}, '''
+        table BASE {
+            HorizAxis.BaseTagList ideo romn;
+            HorizAxis.BaseScriptList latn romn -120 0, hani ideo -120 0;
+            HorizAxis.MinMax latn dflt -300, 900;
+            HorizAxis.MinMax latn TRK -310, 910;
+            VertAxis.BaseTagList ideo romn;
+            VertAxis.BaseScriptList hani ideo 0 120;
+        } BASE;
+        ''')
+    axis = font["BASE"].table.HorizAxis
+    # a script with a MinMax but no BaseValues, and a MinMax without a
+    # maximum: FEA can write neither
+    record = ot.BaseScriptRecord()
+    record.BaseScriptTag = "cyrl"
+    record.BaseScript = ot.BaseScript()
+    record.BaseScript.BaseValues = None
+    record.BaseScript.DefaultMinMax = copy.deepcopy(
+        axis.BaseScriptList.BaseScriptRecord[1].BaseScript.DefaultMinMax
+    )
+    record.BaseScript.BaseLangSysRecord = []
+    axis.BaseScriptList.BaseScriptRecord.insert(0, record)
+    latn = axis.BaseScriptList.BaseScriptRecord[2]
+    assert latn.BaseScriptTag == "latn"
+    deu = ot.BaseLangSysRecord()
+    deu.BaseLangSysTag = "DEU "
+    deu.MinMax = copy.deepcopy(latn.BaseScript.DefaultMinMax)
+    deu.MinMax.MaxCoord = None
+    latn.BaseScript.BaseLangSysRecord.insert(0, deu)
+    font.save(deviations / "BaseTable.ttf")
 
 
 def main():

@@ -290,6 +290,20 @@ pub struct FontFeatures<'a> {
     /// Feature parameters by feature tag, from the first feature record of
     /// the tag that has them (fontFeatures leaves them out).
     pub feature_params: IndexMap<String, FeatureParams>,
+    /// The BASE table's axes, as FEA can write them.
+    pub base_axes: Vec<BaseAxis>,
+}
+
+/// A BASE axis as feaLib's `BaseAxis` holds it.
+#[derive(Clone, Debug, Default)]
+pub struct BaseAxis {
+    pub vertical: bool,
+    /// BaseTagList
+    pub tags: Vec<String>,
+    /// BaseScriptList: (script, default baseline tag, a coordinate per tag)
+    pub scripts: Vec<(String, String, Vec<i16>)>,
+    /// MinMax: (script, language or `dflt`, min, max)
+    pub minmax: Vec<(String, String, i16, i16)>,
 }
 
 /// A name record as FEA writes it: (platform, encoding, language, escaped
@@ -340,6 +354,7 @@ impl<'a> FontFeatures<'a> {
             glyphclasses: Vec::new(),
             lig_carets: Vec::new(),
             feature_params: IndexMap::new(),
+            base_axes: Vec::new(),
         }
     }
 
