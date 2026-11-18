@@ -287,6 +287,35 @@ pub struct FontFeatures<'a> {
     /// GDEF ligature carets, in LigCaretList order (fontFeatures leaves
     /// them out).
     pub lig_carets: Vec<(G, LigCaret)>,
+    /// Feature parameters by feature tag, from the first feature record of
+    /// the tag that has them (fontFeatures leaves them out).
+    pub feature_params: IndexMap<String, FeatureParams>,
+}
+
+/// A name record as FEA writes it: (platform, encoding, language, escaped
+/// string).
+pub type FeaName = (u16, u16, u16, String);
+
+/// A feature's FeatureParams table.
+#[derive(Clone, Debug)]
+pub enum FeatureParams {
+    /// `ssXX`: the names of the UINameID.
+    StylisticSet(Vec<FeaName>),
+    /// `cvXX`: the name blocks that have a name ID (FeatUILabelNameID,
+    /// FeatUITooltipTextNameID, SampleTextNameID, then a ParamUILabelNameID
+    /// per named parameter), and the characters.
+    CharacterVariant {
+        blocks: Vec<(&'static str, Vec<FeaName>)>,
+        characters: Vec<u32>,
+    },
+    /// `size`, in decipoints, and the names of the SubfamilyNameID.
+    Size {
+        design_size: u16,
+        subfamily_id: u16,
+        range_start: u16,
+        range_end: u16,
+        menu_names: Vec<FeaName>,
+    },
 }
 
 /// The carets of one ligature, as FEA can write them: all by position
@@ -310,6 +339,7 @@ impl<'a> FontFeatures<'a> {
             features: IndexMap::new(),
             glyphclasses: Vec::new(),
             lig_carets: Vec::new(),
+            feature_params: IndexMap::new(),
         }
     }
 

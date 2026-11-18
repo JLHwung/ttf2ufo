@@ -330,7 +330,9 @@ def write_test_fonts():
     - KernCoverage.ttf: 'kern' subtables that add up, override, or aren't
       horizontal, which extractor all merges, the last value winning;
     - LigatureCarets.ttf: GDEF ligature carets in each CaretValue format,
-      mixed, missing, and on a glyph name FEA can't write.
+      mixed, missing, and on a glyph name FEA can't write;
+    - FeatureParams.ttf: ssXX, cvXX and size feature parameters, with names
+      that need escaping, which fontFeatures leaves out.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -541,6 +543,46 @@ def write_test_fonts():
     gdef.GlyphClassDef = gdef.AttachList = gdef.MarkAttachClassDef = None
     gdef.LigCaretList = lcl
     font.save(deviations / "LigatureCarets.ttf")
+
+    names = [".notdef", "a", "a.alt", "a.alt2"]
+    font = _small_font(names, {0x61: "a"}, r'''
+        languagesystem DFLT dflt;
+        feature ss01 {
+            featureNames {
+                name "Alternate \0022a\0022 \005c caf\00e9";
+                name 1 "caf\8e";
+                name 3 1 0x411 "\4ee3\66ff";
+            };
+            sub a by a.alt;
+        } ss01;
+        feature ss02 {
+            sub a by a.alt2;
+        } ss02;
+        feature cv01 {
+            cvParameters {
+                FeatUILabelNameID { name "Alternates of a"; };
+                FeatUITooltipTextNameID { name "Tooltip"; };
+                SampleTextNameID { name "a"; };
+                ParamUILabelNameID { name "First"; };
+                ParamUILabelNameID { name "Second"; };
+                Character 0x61;
+                Character 0x1F600;
+            };
+            sub a by a.alt;
+        } cv01;
+        feature size {
+            parameters 10.0 3 80 139;
+            sizemenuname "Text";
+            sizemenuname 1 "Text Mac";
+        } size;
+        ''')
+    # ss02 gets parameters with UINameID 0, which say nothing
+    for record in font["GSUB"].table.FeatureList.FeatureRecord:
+        if record.FeatureTag == "ss02":
+            record.Feature.FeatureParams = ot.FeatureParamsStylisticSet()
+            record.Feature.FeatureParams.Version = 0
+            record.Feature.FeatureParams.UINameID = 0
+    font.save(deviations / "FeatureParams.ttf")
 
 
 def main():

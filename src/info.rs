@@ -28,6 +28,82 @@ fn is_ascii_text(c: u32) -> bool {
     (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0A | 0x0D)
 }
 
+/// The codec fontTools' `getEncoding` picks for Mac Roman (1, 0) records,
+/// by language.
+fn mac_codec(language: u16) -> &'static str {
+    match language {
+        15 => "mac_iceland",
+        17 => "mac_turkish",
+        18 => "mac_croatian",
+        24..=28 | 36 | 38..=40 => "mac_latin2",
+        37 => "mac_romanian",
+        _ => "mac_roman",
+    }
+}
+
+/// `s.encode(mac_codec(language))`, or `None` if a character has no byte.
+fn encode_mac(language: u16, s: &str) -> Option<Vec<u8>> {
+    let codec = mac_codec(language);
+    s.chars()
+        .map(|c| {
+            if codec == "mac_roman" {
+                if c.is_ascii() {
+                    return Some(c as u8);
+                }
+                let i = MAC_ROMAN_HIGH.iter().position(|&u| u as u32 == c as u32)?;
+                Some(0x80 + i as u8)
+            } else {
+                crate::codecs::encode_single(codec, c)
+            }
+        })
+        .collect()
+}
+
+/// The records of name `name_id` as feaLib's `NameRecord.asFea` writes them:
+/// (platform, encoding, language, escaped string), in name table order.
+/// Only Windows Unicode (3, 0, 1 or 10) and Mac Roman-family (1, 0) records
+/// are kept, which feaLib can read back; records that don't decode are left
+/// out. The string is decoded as fontTools does and encoded again: printable
+/// ASCII other than `"` and `\` as is, other UTF-16 code units as `\XXXX`
+/// and other Mac bytes as `\XX` (lowercase hex).
+pub(crate) fn fea_names(
+    font: &FontRef,
+    name_id: u16,
+) -> Result<Vec<(u16, u16, u16, String)>, Error> {
+    let name = font.name()?;
+    let data = name.string_data();
+    let mut out = Vec::new();
+    for r in name.name_record() {
+        let (pid, eid, lid) = (r.platform_id(), r.encoding_id(), r.language_id());
+        if r.name_id().to_u16() != name_id || !matches!((pid, eid), (3, 0 | 1 | 10) | (1, 0)) {
+            continue;
+        }
+        let start = r.string_offset().to_u32() as usize;
+        let raw = data
+            .as_bytes()
+            .get(start..start + r.length() as usize)
+            .ok_or("bad name record")?;
+        let Ok(s) = decode_name(pid, eid, lid, raw) else {
+            continue;
+        };
+        let escape = |unit: u32, width: usize| match char::from_u32(unit) {
+            Some(c) if (0x20..=0x7E).contains(&unit) && c != '"' && c != '\\' => c.to_string(),
+            _ => format!("\\{unit:0width$x}"),
+        };
+        let escaped: String = if pid == 3 {
+            s.encode_utf16().map(|u| escape(u as u32, 4)).collect()
+        } else {
+            encode_mac(lid, &s)
+                .ok_or_else(|| format!("name {name_id} can't be encoded with {}", mac_codec(lid)))?
+                .into_iter()
+                .map(|b| escape(b as u32, 2))
+                .collect()
+        };
+        out.push((pid, eid, lid, escaped));
+    }
+    Ok(out)
+}
+
 /// fontTools' NameRecord.toUnicode(), with the codec
 /// `fontTools.misc.encodingTools.getEncoding` picks (ascii by default).
 fn decode_name(platform: u16, encoding: u16, language: u16, bytes: &[u8]) -> Result<String, Error> {
@@ -37,14 +113,7 @@ fn decode_name(platform: u16, encoding: u16, language: u16, bytes: &[u8]) -> Res
         (2, 1) => "utf_16_be",
         (2, 0) => "ascii",
         (2, 2) => "latin1",
-        (1, 0) => match language {
-            15 => "mac_iceland",
-            17 => "mac_turkish",
-            18 => "mac_croatian",
-            24..=28 | 36 | 38..=40 => "mac_latin2",
-            37 => "mac_romanian",
-            _ => "mac_roman",
-        },
+        (1, 0) => mac_codec(language),
         (1, 1) => "x_mac_japanese_ttx",
         (1, 2) => "x_mac_trad_chinese_ttx",
         (1, 3) => "x_mac_korean_ttx",

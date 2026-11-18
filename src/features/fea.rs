@@ -7,13 +7,14 @@
 //! statements of a block.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, G, LigCaret, Ref, Routine, Rule, RuleKind, Slot, Syms,
-    ValueRecord, sub_lookup_type,
+    Attachment, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret, Ref, Routine, Rule,
+    RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
 };
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
@@ -74,6 +75,92 @@ impl Block {
             pad(out, self.indent);
         }
         out.push('\n');
+    }
+
+    /// Writes a `NestedBlock`, such as `featureNames { ... };`, as a
+    /// statement of this block; `body` writes its statements.
+    fn nested(&mut self, out: &mut String, name: &str, body: impl FnOnce(&mut String, &mut Block)) {
+        self.statement(out);
+        // feaLib indents the first line twice, as the block it is in
+        // indents it too
+        pad(out, self.indent);
+        out.push_str(name);
+        out.push_str(" {\n");
+        let mut block = Block {
+            indent: self.indent + SHIFT,
+            empty: true,
+        };
+        body(out, &mut block);
+        block.end(out);
+        pad(out, self.indent);
+        out.push_str("};\n");
+    }
+}
+
+/// `name` (or `sizemenuname`) statements for the records of a name ID.
+fn name_statements(out: &mut String, block: &mut Block, keyword: &str, names: &[FeaName]) {
+    for (platform, encoding, language, string) in names {
+        block.statement(out);
+        out.push_str(keyword);
+        out.push(' ');
+        // `NameRecord.asFea`'s `simplify_name_attributes`
+        match (platform, encoding, language) {
+            (3, 1, 1033) => {}
+            (1, 0, 0) => out.push_str("1 "),
+            _ => write!(out, "{platform} {encoding} {language} ").unwrap(),
+        }
+        out.push('"');
+        out.push_str(string);
+        out.push_str("\";");
+    }
+}
+
+/// The statements of a feature's parameters, as feaLib's AST writes them;
+/// fontFeatures leaves the parameters out.
+fn params_statements(out: &mut String, block: &mut Block, params: &FeatureParams) {
+    match params {
+        FeatureParams::StylisticSet(names) => {
+            block.nested(out, "featureNames", |out, block| {
+                name_statements(out, block, "name", names)
+            });
+        }
+        FeatureParams::CharacterVariant { blocks, characters } => {
+            block.nested(out, "cvParameters", |out, block| {
+                for (name, names) in blocks {
+                    block.nested(out, name, |out, block| {
+                        name_statements(out, block, "name", names)
+                    });
+                }
+                for c in characters {
+                    block.statement(out);
+                    write!(out, "Character {c:#x};").unwrap();
+                }
+            });
+        }
+        FeatureParams::Size {
+            design_size,
+            subfamily_id,
+            range_start,
+            range_end,
+            menu_names,
+        } => {
+            // SizeParameters.asFea, on fontTools' values in points
+            let points = |d: u16| d as f64 / 10.0;
+            block.statement(out);
+            write!(out, "parameters {:.1} {subfamily_id}", points(*design_size)).unwrap();
+            if *range_start != 0 || *range_end != 0 {
+                let decipoints = |d: u16| (points(d) * 10.0).trunc() as i64;
+                write!(
+                    out,
+                    " {} {}",
+                    decipoints(*range_start),
+                    decipoints(*range_end)
+                )
+                .unwrap();
+            }
+            out.push(';');
+            name_statements(out, block, "sizemenuname", menu_names);
+        }
     }
 }
 
@@ -1075,11 +1162,15 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         }
     }
 
+    // feature parameters go first in the first block written for the tag,
+    // or in a block of their own at the end
+    let mut params = std::mem::take(&mut w.ff.feature_params);
     for (tag, refs) in &w.ff.features {
         for r in refs {
             if w.ff.arena[r.routine].rules.is_empty() {
                 continue; // no lookup block was written for it
             }
+            let params = params.shift_remove(tag);
             let name = &w.ff.arena[r.routine].name;
             if name.is_empty() {
                 return Err("a feature references an unnamed routine".into());
@@ -1095,6 +1186,9 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
             out.push_str(tag);
             out.push_str(" {\n");
             let mut body = Block::new(1);
+            if let Some(params) = &params {
+                params_statements(&mut out, &mut body, params);
+            }
             if let Some((script, lang)) = languages {
                 body.statement(&mut out);
                 out.push_str("script ");
@@ -1117,6 +1211,20 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
             out.push_str(tag);
             out.push_str(";\n");
         }
+    }
+
+    for (tag, params) in &params {
+        let tag = tag.trim();
+        top.statement(&mut out);
+        out.push_str("feature ");
+        out.push_str(tag);
+        out.push_str(" {\n");
+        let mut body = Block::new(1);
+        params_statements(&mut out, &mut body, params);
+        body.end(&mut out);
+        out.push_str("} ");
+        out.push_str(tag);
+        out.push_str(";\n");
     }
 
     Ok(out)

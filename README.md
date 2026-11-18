@@ -122,6 +122,11 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     `LigatureCaretByPos` (CaretValue formats 1 and 3; FEA has no device
     tables there) or `LigatureCaretByIndex` (format 2); a ligature whose
     carets mix the two is left out.
+  - Feature parameters, which fontFeatures leaves out, are written to
+    `features.fea`: `featureNames` for `ss01`–`ss20`, `cvParameters` for
+    `cv01`–`cv99`, and `parameters` and `sizemenuname` for `size`, which
+    gets a feature block of its own when it has no lookups. Names are the
+    Windows Unicode and Mac Roman records, which feaLib reads.
 
 ## Not supported
 

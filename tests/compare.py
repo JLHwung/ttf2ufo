@@ -194,6 +194,115 @@ FIXES += [
         "            gdef.statements.append(statement(feaast.GlyphName(glyph), values))\n"
         "        ff.statements.append(gdef)\n",
     ),
+    (  # feature parameters (featureNames, cvParameters, size): read them...
+        "extractor/formats/opentype.py",
+        "def extractOpenTypeFeatures(source):\n",
+        "def _feaNames(source, nameID, statement, *args):\n"
+        "    import fontTools.feaLib.ast as feaast\n"
+        "\n"
+        "    out = []\n"
+        '    for record in source["name"].names:\n'
+        "        if record.nameID != nameID:\n"
+        "            continue\n"
+        "        if (record.platformID, record.platEncID) not in ((3, 0), (3, 1), (3, 10), (1, 0)):\n"
+        "            continue\n"
+        "        try:\n"
+        "            string = record.toUnicode()\n"
+        "        except UnicodeDecodeError:\n"
+        "            continue\n"
+        "        ids = (record.platformID, record.platEncID, record.langID)\n"
+        "        fea = feaast.NameRecord(nameID, *ids, string).asFea()\n"
+        '        out.append(statement(*args, *ids, fea[fea.index(\'"\') + 1 : -2]))\n'
+        "    return out\n"
+        "\n"
+        "\n"
+        "def _featureParams(source):\n"
+        "    import fontTools.feaLib.ast as feaast\n"
+        "\n"
+        "    params = {}\n"
+        '    for tableTag in ("GSUB", "GPOS"):\n'
+        "        if tableTag not in source or not source[tableTag].table.FeatureList:\n"
+        "            continue\n"
+        "        for record in source[tableTag].table.FeatureList.FeatureRecord:\n"
+        "            tag, fp = record.FeatureTag, record.Feature.FeatureParams\n"
+        "            if fp is None or tag in params:\n"
+        "                continue\n"
+        "            kind = type(fp).__name__\n"
+        '            if kind == "FeatureParamsStylisticSet":\n'
+        "                if not fp.UINameID:\n"
+        "                    continue\n"
+        '                block = feaast.NestedBlock(tag, "featureNames")\n'
+        "                block.statements = _feaNames(\n"
+        "                    source, fp.UINameID, feaast.FeatureNameStatement, tag\n"
+        "                )\n"
+        "                params[tag] = [block]\n"
+        '            elif kind == "FeatureParamsCharacterVariants":\n'
+        '                block = feaast.NestedBlock(tag, "cvParameters")\n'
+        "                ids = [\n"
+        '                    ("FeatUILabelNameID", fp.FeatUILabelNameID),\n'
+        '                    ("FeatUITooltipTextNameID", fp.FeatUITooltipTextNameID),\n'
+        '                    ("SampleTextNameID", fp.SampleTextNameID),\n'
+        "                ]\n"
+        "                ids = [(name, nameID) for name, nameID in ids if nameID]\n"
+        "                for i in range(fp.NumNamedParameters):\n"
+        "                    nameID = (fp.FirstParamUILabelNameID + i) & 0xFFFF\n"
+        '                    ids.append(("ParamUILabelNameID", nameID))\n'
+        "                for name, nameID in ids:\n"
+        "                    sub = feaast.NestedBlock(tag, name)\n"
+        "                    sub.statements = _feaNames(\n"
+        "                        source,\n"
+        "                        nameID,\n"
+        "                        lambda *a: feaast.CVParametersNameStatement(*a, block_name=name),\n"
+        "                        nameID,\n"
+        "                    )\n"
+        "                    block.statements.append(sub)\n"
+        "                for character in fp.Character:\n"
+        "                    block.statements.append(feaast.CharacterStatement(character, tag))\n"
+        "                params[tag] = [block]\n"
+        '            elif kind == "FeatureParamsSize":\n'
+        "                statements = [\n"
+        "                    feaast.SizeParameters(\n"
+        "                        fp.DesignSize, fp.SubfamilyID, fp.RangeStart, fp.RangeEnd\n"
+        "                    )\n"
+        "                ]\n"
+        "                if fp.SubfamilyNameID:\n"
+        "                    statements += _feaNames(\n"
+        '                        source, fp.SubfamilyNameID, feaast.FeatureNameStatement, "size"\n'
+        "                    )\n"
+        "                params[tag] = statements\n"
+        "    return params\n"
+        "\n"
+        "\n"
+        "def extractOpenTypeFeatures(source):\n"
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "        return unparse(source, do_gdef=True).asFea()\n",
+        "        ff = unparse(source, do_gdef=True)\n"
+        "        ff.scratch[\"featureParams\"] = _featureParams(source)\n"
+        "        return ff.asFea()\n",
+    ),
+    (  # ...write them first in the first block of their feature...
+        "fontFeatures/feaLib/FontFeatures.py",
+        "    for k, v in self.features.items():\n        for routine in v:\n",
+        "    params = dict(self.scratch.get(\"featureParams\", {}))\n"
+        "    for k, v in self.features.items():\n        for routine in v:\n",
+    ),
+    (
+        "fontFeatures/feaLib/FontFeatures.py",
+        "            f = feaast.FeatureBlock(k)\n",
+        "            f = feaast.FeatureBlock(k)\n"
+        "            f.statements.extend(params.pop(k, []))\n",
+    ),
+    (  # ...or in a block of their own
+        "fontFeatures/feaLib/FontFeatures.py",
+        "    return ff\n",
+        "    for k, statements in params.items():\n"
+        "        f = feaast.FeatureBlock(k)\n"
+        "        f.statements.extend(statements)\n"
+        "        ff.statements.append(f)\n"
+        "    return ff\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

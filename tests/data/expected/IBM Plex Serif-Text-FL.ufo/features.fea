@@ -9285,6 +9285,10 @@ feature sinf {
 } sinf;
 
 feature ss01 {
+        featureNames {
+        
+    };
+
     script DFLT;
     language dflt;
             lookup SingleSubstitution1;
@@ -9306,6 +9310,10 @@ feature ss01 {
 } ss01;
 
 feature ss02 {
+        featureNames {
+        
+    };
+
     script DFLT;
     language dflt;
             lookup SingleSubstitution1;
@@ -9327,6 +9335,10 @@ feature ss02 {
 } ss02;
 
 feature ss03 {
+        featureNames {
+        
+    };
+
     script DFLT;
     language dflt;
             lookup SingleSubstitution1;
@@ -9348,6 +9360,10 @@ feature ss03 {
 } ss03;
 
 feature ss04 {
+        featureNames {
+        
+    };
+
     script DFLT;
     language dflt;
             lookup SingleSubstitution1;
@@ -9369,6 +9385,10 @@ feature ss04 {
 } ss04;
 
 feature ss05 {
+        featureNames {
+        
+    };
+
     script DFLT;
     language dflt;
             lookup SingleSubstitution1;

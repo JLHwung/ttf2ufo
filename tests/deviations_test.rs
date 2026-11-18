@@ -198,3 +198,36 @@ fn ligature_carets() {
 ";
     assert!(ufo.features.contains(gdef), "{}", ufo.features);
 }
+
+/// fontFeatures leaves feature parameters out of features.fea.
+#[test]
+fn feature_params() {
+    let ufo = extract("FeatureParams");
+    for expected in [
+        "    featureNames {
+        name 1 \"caf\\8e\";
+        name \"Alternate \\0022a\\0022 \\005c caf\\00e9\";
+        name 3 1 1041 \"\\4ee3\\66ff\";
+    };
+",
+        "                ParamUILabelNameID {
+            name \"Second\";
+        };
+
+        Character 0x61;
+        Character 0x1f600;
+    };
+",
+        "feature size {
+    parameters 10.0 3 80 139;
+    sizemenuname 1 \"Text Mac\";
+    sizemenuname \"Text\";
+} size;
+",
+        // a UINameID of 0 says nothing
+        "feature ss02 {
+    script DFLT;",
+    ] {
+        assert!(ufo.features.contains(expected), "{}", ufo.features);
+    }
+}

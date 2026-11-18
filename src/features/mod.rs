@@ -45,5 +45,6 @@ pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Er
     // GDEFUnparser
     ff.glyphclasses = tables::glyph_categories(font, &mut ff.syms)?;
     ff.lig_carets = tables::lig_carets(font, &mut ff.syms)?;
+    ff.feature_params = tables::feature_params(font)?;
     fea::as_fea(&mut ff)
 }

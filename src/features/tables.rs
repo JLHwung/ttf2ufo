@@ -6,14 +6,18 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+use indexmap::IndexMap;
+
 use read_fonts::tables::gdef::{CaretValue, Gdef};
-use read_fonts::tables::layout::{ClassDef, CoverageTable};
+use read_fonts::tables::layout::{ClassDef, CoverageTable, FeatureParams as ReadParams};
+use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
 
-use super::model::{G, LigCaret, Syms};
+use super::model::{FeatureParams, G, LigCaret, Syms};
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
-use crate::otl::{coverage_gids, glyph_category, glyph_class_def};
+use crate::info::fea_names;
+use crate::otl::{coverage_gids, glyph_category, glyph_class_def, tag_str};
 
 /// `Coverage.glyphs` as fontTools' `Coverage.postRead` builds it.
 pub(crate) fn coverage_glyphs(syms: &mut Syms, cov: &CoverageTable) -> Result<Vec<G>, Error> {
@@ -157,6 +161,86 @@ pub(crate) fn lig_carets(font: &FontRef, syms: &mut Syms) -> Result<Vec<(G, LigC
             (false, true) => out.push((glyph, LigCaret::ByPos(pos))),
             (true, false) => out.push((glyph, LigCaret::ByIndex(index))),
             _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The FeatureParams of GSUB's, then GPOS's, feature records, by tag: for
+/// each tag, those of its first record that has any. Only the tags fontTools
+/// knows parameters for are read (`size`, `ss01`-`ss20`, `cv01`-`cv99`), and
+/// a stylistic set whose UINameID is 0 is left out.
+pub(crate) fn feature_params(font: &FontRef) -> Result<IndexMap<String, FeatureParams>, Error> {
+    let mut lists = Vec::new();
+    if font.table_data(Tag::new(b"GSUB")).is_some() {
+        lists.push(font.gsub()?.feature_list()?);
+    }
+    if font.table_data(Tag::new(b"GPOS")).is_some() {
+        lists.push(font.gpos()?.feature_list()?);
+    }
+    let mut out = IndexMap::new();
+    for list in lists {
+        for record in list.feature_records() {
+            let tag = record.feature_tag();
+            let raw = tag.to_be_bytes();
+            let number = std::str::from_utf8(&raw[2..])
+                .ok()
+                .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse::<u16>().ok());
+            let known = match (&raw[..2], number) {
+                (b"ss", Some(1..=20)) | (b"cv", Some(1..=99)) => true,
+                _ => &raw == b"size",
+            };
+            let tag = tag_str(tag);
+            if !known || out.contains_key(&tag) {
+                continue;
+            }
+            let Some(params) = record.feature(list.offset_data())?.feature_params() else {
+                continue;
+            };
+            let params = match params? {
+                ReadParams::StylisticSet(p) => {
+                    let id = p.ui_name_id().to_u16();
+                    if id == 0 {
+                        continue;
+                    }
+                    FeatureParams::StylisticSet(fea_names(font, id)?)
+                }
+                ReadParams::CharacterVariant(p) => {
+                    let mut blocks = Vec::new();
+                    for (block, id) in [
+                        ("FeatUILabelNameID", p.feat_ui_label_name_id()),
+                        ("FeatUITooltipTextNameID", p.feat_ui_tooltip_text_name_id()),
+                        ("SampleTextNameID", p.sample_text_name_id()),
+                    ] {
+                        if id.to_u16() != 0 {
+                            blocks.push((block, fea_names(font, id.to_u16())?));
+                        }
+                    }
+                    let first = p.first_param_ui_label_name_id().to_u16();
+                    for i in 0..p.num_named_parameters() {
+                        let id = first.wrapping_add(i);
+                        blocks.push(("ParamUILabelNameID", fea_names(font, id)?));
+                    }
+                    let characters = p.character().iter().map(|c| c.get().to_u32()).collect();
+                    FeatureParams::CharacterVariant { blocks, characters }
+                }
+                ReadParams::Size(p) => {
+                    let id = p.name_entry();
+                    FeatureParams::Size {
+                        design_size: p.design_size(),
+                        subfamily_id: p.identifier(),
+                        range_start: p.range_start(),
+                        range_end: p.range_end(),
+                        menu_names: if id == 0 {
+                            Vec::new()
+                        } else {
+                            fea_names(font, id)?
+                        },
+                    }
+                }
+            };
+            out.insert(tag, params);
         }
     }
     Ok(out)
