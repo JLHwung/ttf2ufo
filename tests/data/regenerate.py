@@ -316,7 +316,8 @@ def write_test_fonts():
     - Class0OneGlyph.ttf, PairClass0OneGlyph.ttf: a one-glyph class 0 in a
       chaining and a pair positioning rule (simoncozens/fontFeatures#75);
     - UndecodableName.ttf: a name record that doesn't decode
-      (robotools/extractor#78).
+      (robotools/extractor#78);
+    - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -408,6 +409,13 @@ def write_test_fonts():
     rec.string = b"\xc7\xe1"
     font["name"].names.append(rec)
     font.save(deviations / "UndecodableName.ttf")
+
+    font = _small_font([".notdef"], {})
+    # bit 1 (UNDERSCORE) and 7-9 (USE_TYPO_METRICS, WWS, OBLIQUE) on top of
+    # bit 6 (REGULAR)
+    font["OS/2"].version = 4
+    font["OS/2"].fsSelection = 1 << 6 | 1 << 1 | 1 << 7 | 1 << 8 | 1 << 9
+    font.save(deviations / "FsSelectionBits.ttf")
 
 
 def main():

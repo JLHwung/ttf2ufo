@@ -19,7 +19,9 @@ By default extractufo is patched with the fixes ttf2ufo makes (the README's
 "Differences from extractufo"), so SAME means byte-identical:
 robotools/extractor#80 (mark anchors of any format), #78 (skip undecodable
 name records) and simoncozens/fontFeatures#75 (sets of glyph names in glyph
-order). --plain leaves those out. Either way, extractor's versionMinor
+order), the features.fea fixes that let feaLib compile it, and the
+fontinfo.plist and lib.plist values extractor leaves out or gets wrong
+against the UFO 3 spec. --plain leaves those out. Either way, extractor's versionMinor
 (robotools/extractor#81) is fixed, and PYTHONHASHSEED is 0.
 """
 
@@ -67,6 +69,15 @@ FIXES = [
         "fontFeatures/ttLib/GTableUnparser.py",
         "        classes[0] = glyphset - set(a.keys())\n",
         "        classes[0] = [g for g in font.getGlyphOrder() if g not in a]\n",
+    ),
+]
+# fontinfo.plist and lib.plist values extractor leaves out or gets wrong,
+# against the UFO 3 spec (ttf2ufo makes the same fixes)
+FIXES += [
+    (  # fsSelection bits 7-9 (USE_TYPO_METRICS, WWS, OBLIQUE) are allowed
+        "extractor/formats/opentype.py",
+        "        fsSelection = [i for i in fsSelection if i in (1, 2, 3, 4)]\n",
+        "        fsSelection = [i for i in fsSelection if i in (1, 2, 3, 4, 7, 8, 9)]\n",
     ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)

@@ -87,6 +87,11 @@ Everything `extractufo` writes for a TrueType font:
   ones are, since the two tables' names could clash. Of 582 tested fonts with
   features, 579 then compile; feaLib can't express the other three (glyph
   names with `;`, or a mark in two mark classes of one lookup).
+- Some values follow the
+  [UFO 3 spec](https://unifiedfontobject.org/versions/ufo3/) where
+  extractufo leaves them out or gets them wrong:
+  - `openTypeOS2Selection` keeps `fsSelection` bits 7–9 (USE_TYPO_METRICS,
+    WWS, OBLIQUE); extractufo keeps only bits 1–4.
 
 ## Not supported
 

@@ -340,9 +340,11 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         set(&mut info, "openTypeOS2WidthClass", width);
     }
     set(&mut info, "openTypeOS2WeightClass", os2.us_weight_class());
+    // Bits 0, 5 and 6 come from styleMapStyleName. extractor also drops 7-9
+    // (USE_TYPO_METRICS, WWS, OBLIQUE), which UFO 3 and ufoLib allow.
     let selection: Vec<i64> = bits(os2.fs_selection().bits() as u64, 0)
         .into_iter()
-        .filter(|b| (1..=4).contains(b))
+        .filter(|b| matches!(b, 1..=4 | 7..=9))
         .collect();
     set(&mut info, "openTypeOS2Selection", int_list(&selection));
     let vendor_bytes = os2.ach_vend_id().to_be_bytes();

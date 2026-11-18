@@ -72,3 +72,15 @@ fn undecodable_name_record_is_skipped() {
     assert!(mac_arabic.is_empty(), "{mac_arabic:?}");
     assert_eq!(ufo.info.get("familyName"), Some(&Value::Str("Test".into())));
 }
+
+/// extractor keeps only fsSelection bits 1-4; UFO 3 and ufoLib also allow
+/// 7-9 (USE_TYPO_METRICS, WWS, OBLIQUE).
+#[test]
+fn fs_selection_bits_7_to_9() {
+    let ufo = extract("FsSelectionBits");
+    let bits = [1, 7, 8, 9].map(Value::Int).to_vec();
+    assert_eq!(
+        ufo.info.get("openTypeOS2Selection"),
+        Some(&Value::Array(bits))
+    );
+}
