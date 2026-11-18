@@ -151,3 +151,20 @@ fn meta_table() {
     .collect();
     assert_eq!(ufo.lib.get("public.openTypeMeta"), Some(&Value::Dict(meta)));
 }
+
+/// extractor doesn't read OVERLAP_SIMPLE, and takes the last component's
+/// OVERLAP_COMPOUND, which belongs on the first.
+#[test]
+fn overlap_flags() {
+    let ufo = extract("OverlapFlags");
+    let overlap = |glyph: &str| {
+        ufo.glyph(glyph)
+            .unwrap()
+            .lib
+            .get("public.truetype.overlap")
+            .cloned()
+    };
+    assert_eq!(overlap("square"), Some(Value::Bool(true)));
+    assert_eq!(overlap("plain"), None);
+    assert_eq!(overlap("both"), Some(Value::Bool(true)));
+}

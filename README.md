@@ -106,6 +106,10 @@ Everything `extractufo` writes for a TrueType font:
     marks don't.
   - The `meta` table is kept in `public.openTypeMeta`: `dlng` and `slng`
     as arrays of ScriptLangTags, other tags as data.
+  - `public.truetype.overlap` is true for a simple glyph with
+    `OVERLAP_SIMPLE`, which extractufo doesn't read, and for a composite
+    glyph with `OVERLAP_COMPOUND` on any component, where extractufo takes
+    the last component's flag.
 
 ## Not supported
 

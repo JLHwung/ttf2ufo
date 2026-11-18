@@ -121,6 +121,19 @@ FIXES += [
         "    except Exception as e:\n"
         "        print(f\"  Skipping the 'meta' table: {e}\")\n",
     ),
+    (  # overlap: any component's OVERLAP_COMPOUND, not the last one's...
+        "extractor/formats/opentype.py",
+        "            c.flags & OVERLAP_COMPOUND\n        )\n",
+        "            c.flags & OVERLAP_COMPOUND\n"
+        "        ) or dest_glyph.lib.get(\"public.truetype.overlap\", False)\n",
+    ),
+    (  # ...and OVERLAP_SIMPLE, on the first point of a simple glyph
+        "extractor/formats/opentype.py",
+        "            _extractCompositeFlags(glyph, dest_glyph)\n",
+        "            _extractCompositeFlags(glyph, dest_glyph)\n"
+        "        elif glyph.numberOfContours > 0 and glyph.flags[0] & 0x40:\n"
+        "            dest_glyph.lib[\"public.truetype.overlap\"] = True\n",
+    ),
     (  # ...and in features.fea, which otherwise gets empty glyph classes
         "extractor/formats/opentype.py",
         "        return unparse(source).asFea()\n",

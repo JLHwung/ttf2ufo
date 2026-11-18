@@ -323,7 +323,10 @@ def write_test_fonts():
     - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out;
     - GdefCategories.ttf: GDEF glyph classes 1-5, which extractor leaves
       out (class 5 has no category);
-    - Meta.ttf: a 'meta' table, which extractor leaves out.
+    - Meta.ttf: a 'meta' table, which extractor leaves out;
+    - OverlapFlags.ttf: OVERLAP_SIMPLE, which extractor doesn't read, and
+      OVERLAP_COMPOUND on the first of two components, where extractor
+      takes the last component's flag.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -454,6 +457,28 @@ def write_test_fonts():
         "priv": b"private",
     }
     font.save(deviations / "Meta.ttf")
+
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables._g_l_y_f import OVERLAP_COMPOUND, flagOverlapSimple
+
+    names = [".notdef", "square", "plain", "both"]
+    font = _small_font(names, {})
+    glyf = font["glyf"]
+    for name in ["square", "plain"]:
+        pen = TTGlyphPen(None)
+        pen.moveTo((0, 0))
+        pen.lineTo((0, 100))
+        pen.lineTo((100, 100))
+        pen.lineTo((100, 0))
+        pen.closePath()
+        glyf[name] = pen.glyph()
+    glyf["square"].flags[0] |= flagOverlapSimple
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("square", (1, 0, 0, 1, 0, 0))
+    pen.addComponent("plain", (1, 0, 0, 1, 50, 50))
+    glyf["both"] = pen.glyph()
+    glyf["both"].components[0].flags |= OVERLAP_COMPOUND
+    font.save(deviations / "OverlapFlags.ttf")
 
 
 def main():
