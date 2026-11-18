@@ -79,7 +79,7 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
   ([simoncozens/fontFeatures#64](https://github.com/simoncozens/fontFeatures/issues/64)),
   `languagesystem DFLT dflt` comes first, lookups are defined before the
   contextual lookups that use them, features don't reference lookups without
-  rules (such as mark-to-ligature, which isn't unparsed), mark-to-base
+  rules (such as empty single substitutions), mark-to-base
   lookups use `pos base` even for a base glyph that GDEF calls a mark,
   contextual rules are `sub` or `pos` by the table they come from (also
   `ignore pos` in GPOS, where fontFeatures always writes `ignore sub`), a
@@ -132,6 +132,9 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     each, and their MinMax records. FEA can't write a script without
     baseline values, a MinMax without both coordinates, feature MinMax
     records, or BaseCoord formats 2 and 3 beyond the coordinate.
+  - Mark-to-ligature lookups, which fontFeatures doesn't unparse, are
+    written as `pos ligature` rules, one per ligature, with mark classes
+    named after the lookup (`MarkToLigature12_0`, …).
 
 ## Not supported
 

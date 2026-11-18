@@ -248,3 +248,22 @@ HorizAxis.MinMax latn TRK -310, 910;
 ";
     assert!(ufo.features.contains(base), "{}", ufo.features);
 }
+
+/// fontFeatures doesn't unparse mark-to-ligature lookups.
+#[test]
+fn mark_to_ligature() {
+    let ufo = extract("MarkToLigature");
+    for expected in [
+        "markClass [acutecomb gravecomb] <anchor 0 500> @MarkToLigature1_0;",
+        "markClass dotbelowcomb <anchor 0 -50> @MarkToLigature1_1;",
+        "        pos ligature f_f_i
+                <anchor 100 700> mark @MarkToLigature1_0
+            ligComponent
+                <anchor NULL>
+            ligComponent
+                <anchor 500 700> mark @MarkToLigature1_0
+                <anchor 500 -100> mark @MarkToLigature1_1;",
+    ] {
+        assert!(ufo.features.contains(expected), "{}", ufo.features);
+    }
+}

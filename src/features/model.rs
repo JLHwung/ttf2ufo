@@ -128,6 +128,23 @@ pub struct Attachment {
     pub force_markmark: bool,
 }
 
+/// Glyphs and their anchor positions.
+pub type Anchors = FxIndexMap<G, (i32, i32)>;
+
+/// A ligature component's anchors: (mark class index, position).
+pub type ComponentAnchors = Vec<(usize, (i32, i32))>;
+
+/// A mark-to-ligature subtable (fontFeatures has no rule for it, and writes
+/// nothing): one mark class per mark class of the subtable, and for each
+/// ligature, per component, the anchor of each class that has one.
+#[derive(Clone, Debug)]
+pub struct LigatureAttachment {
+    /// (mark class name, marks and their anchors)
+    pub classes: Vec<(String, Anchors)>,
+    /// (ligature, per component: (class index, anchor))
+    pub ligatures: Vec<(G, Vec<ComponentAnchors>)>,
+}
+
 impl Attachment {
     pub fn is_cursive(&self) -> bool {
         self.base_name == "cursive_entry" || self.base_name == "entry"
@@ -151,6 +168,7 @@ pub enum RuleKind {
         valuerecords: [ValueRecord; 2],
     },
     Attachment(Box<Attachment>),
+    LigatureAttachment(Box<LigatureAttachment>),
     Chaining {
         input: Slots,
         precontext: Slots,
@@ -182,6 +200,7 @@ impl Rule {
             RuleKind::Substitution { .. } => "Substitution",
             RuleKind::Positioning { .. } => "Positioning",
             RuleKind::Attachment(_) => "Attachment",
+            RuleKind::LigatureAttachment(_) => "LigatureAttachment",
             RuleKind::Chaining { .. } => "Chaining",
         }
     }
@@ -196,6 +215,7 @@ impl Rule {
             RuleKind::Substitution { .. } => sub_lookup_type(self, slots).unwrap_or(0),
             RuleKind::Positioning { glyphs, .. } => pos_lookup_type(*glyphs),
             RuleKind::Attachment(a) => a.is_cursive() as u32,
+            RuleKind::LigatureAttachment(_) => 0,
             RuleKind::Chaining { .. } => 1,
         }
     }

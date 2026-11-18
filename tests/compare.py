@@ -364,6 +364,102 @@ FIXES += [
         "        base.statements.extend(self.scratch[\"baseAxes\"])\n"
         "        ff.statements.append(base)\n",
     ),
+    (  # mark-to-ligature, which fontFeatures doesn't unparse: a rule...
+        "fontFeatures/ttLib/GPOSUnparser.py",
+        "class GPOSUnparser(GTableUnparser):\n",
+        "class LigatureAttachment(fontFeatures.Attachment):\n"
+        '    """A mark-to-ligature subtable: its mark classes (name, marks), and per\n'
+        '    ligature and component the anchors of the classes (index, position)."""\n'
+        "\n"
+        "    def __init__(self, classes, ligatures, flags=0, address=None):\n"
+        '        super().__init__("ligature", "_ligature", flags=flags, address=address)\n'
+        "        self.classes = classes\n"
+        "        self.ligatures = ligatures\n"
+        "\n"
+        "    def feaPreamble(self, ff):\n"
+        "        import fontTools.feaLib.ast as feaast\n"
+        "        from fontFeatures.feaLib.Attachment import _glyphref\n"
+        "\n"
+        '        done = ff.scratch.setdefault("mark_classes_done", {})\n'
+        "        b = feaast.Block()\n"
+        "        for name, marks in self.classes:\n"
+        "            anchors = {}\n"
+        "            for glyph, pos in marks.items():\n"
+        "                anchors.setdefault(pos, []).append(glyph)\n"
+        "            for pos, glyphs in anchors.items():\n"
+        "                if (name, tuple(glyphs)) in done:\n"
+        "                    continue\n"
+        "                b.statements.append(\n"
+        "                    feaast.MarkClassDefinition(\n"
+        "                        feaast.MarkClass(name), feaast.Anchor(*pos), _glyphref(glyphs)\n"
+        "                    )\n"
+        "                )\n"
+        "                done[(name, tuple(glyphs))] = True\n"
+        "        return [b]\n"
+        "\n"
+        "    def asFeaAST(self):\n"
+        "        import fontTools.feaLib.ast as feaast\n"
+        "\n"
+        "        b = feaast.Block()\n"
+        "        for glyph, components in self.ligatures:\n"
+        "            marks = [\n"
+        "                [\n"
+        "                    (feaast.Anchor(*pos), feaast.MarkClass(self.classes[c][0]))\n"
+        "                    for c, pos in component\n"
+        "                    if self.classes[c][1]\n"
+        "                ]\n"
+        "                for component in components\n"
+        "            ]\n"
+        "            b.statements.append(\n"
+        "                feaast.MarkLigPosStatement(feaast.GlyphName(glyph), marks)\n"
+        "            )\n"
+        "        return b\n"
+        "\n"
+        "\n"
+        "class GPOSUnparser(GTableUnparser):\n"
+    ),
+    (  # ...for each subtable
+        "fontFeatures/ttLib/GPOSUnparser.py",
+        '        b = fontFeatures.Routine(name=self.getname("MarkToLigature" + self.gensym()))\n'
+        "        self._fix_flags(b, lookup)\n"
+        '        self.unparsable(b, "Mark to lig pos", lookup)\n'
+        "        return b, []\n",
+        '        b = fontFeatures.Routine(name=self.getname("MarkToLigature" + self.gensym()))\n'
+        "        self._fix_flags(b, lookup)\n"
+        "        n = 0\n"
+        "        for subtable in lookup.SubTable:\n"
+        "            assert subtable.Format == 1\n"
+        "            classes = []\n"
+        "            for classId in range(subtable.ClassCount):\n"
+        "                marks = self._formatMarkArray(\n"
+        "                    subtable.MarkArray, subtable.MarkCoverage, classId\n"
+        "                )\n"
+        '                classes.append(("%s_%i" % (b.name, n + classId), marks))\n'
+        "            n += subtable.ClassCount\n"
+        "            ligatures = []\n"
+        "            for glyph, attach in zip(\n"
+        "                subtable.LigatureCoverage.glyphs, subtable.LigatureArray.LigatureAttach\n"
+        "            ):\n"
+        "                components = []\n"
+        "                for record in attach.ComponentRecord:\n"
+        "                    components.append(\n"
+        "                        [\n"
+        "                            (classId, (anchor.XCoordinate, anchor.YCoordinate))\n"
+        "                            for classId, anchor in enumerate(record.LigatureAnchor)\n"
+        "                            if anchor is not None\n"
+        "                        ]\n"
+        "                    )\n"
+        "                ligatures.append((glyph, components))\n"
+        "            b.addRule(\n"
+        "                LigatureAttachment(\n"
+        "                    classes,\n"
+        "                    ligatures,\n"
+        "                    flags=lookup.LookupFlag,\n"
+        "                    address=self.currentLookup,\n"
+        "                )\n"
+        "            )\n"
+        "        return b, []\n"
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [
@@ -507,6 +603,7 @@ MODULES = {
     "fontFeatures/feaLib/Chaining.py": "fontFeatures.feaLib.Chaining",
     "fontFeatures/ttLib/GSUBUnparser.py": "fontFeatures.ttLib.GSUBUnparser",
     "fontFeatures/ttLib/GDEFUnparser.py": "fontFeatures.ttLib.GDEFUnparser",
+    "fontFeatures/ttLib/GPOSUnparser.py": "fontFeatures.ttLib.GPOSUnparser",
 }
 
 

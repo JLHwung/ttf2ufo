@@ -334,7 +334,9 @@ def write_test_fonts():
       mixed, missing, and on a glyph name FEA can't write;
     - FeatureParams.ttf: ssXX, cvXX and size feature parameters, with names
       that need escaping, which fontFeatures leaves out;
-    - BaseTable.ttf: a BASE table, with records FEA can and can't write.
+    - BaseTable.ttf: a BASE table, with records FEA can and can't write;
+    - MarkToLigature.ttf: mark-to-ligature attachment, which fontFeatures
+      doesn't unparse.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -616,6 +618,20 @@ def write_test_fonts():
     deu.MinMax.MaxCoord = None
     latn.BaseScript.BaseLangSysRecord.insert(0, deu)
     font.save(deviations / "BaseTable.ttf")
+
+    names = [".notdef", "f_i", "f_f_i", "acutecomb", "gravecomb", "dotbelowcomb"]
+    font = _small_font(names, {0x301: "acutecomb", 0x300: "gravecomb", 0x323: "dotbelowcomb"}, '''
+        markClass [acutecomb gravecomb] <anchor 0 500> @TOP;
+        markClass dotbelowcomb <anchor 0 -50> @BOTTOM;
+        feature mark {
+            pos ligature f_i <anchor 150 700> mark @TOP <anchor 150 -100> mark @BOTTOM
+                ligComponent <anchor 400 700> mark @TOP;
+            pos ligature f_f_i <anchor 100 700> mark @TOP
+                ligComponent <anchor NULL>
+                ligComponent <anchor 500 700> mark @TOP <anchor 500 -100> mark @BOTTOM;
+        } mark;
+        ''')
+    font.save(deviations / "MarkToLigature.ttf")
 
 
 def main():

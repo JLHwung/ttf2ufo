@@ -13,8 +13,8 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, BaseAxis, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret, Ref, Routine,
-    Rule, RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
+    Anchors, Attachment, BaseAxis, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret,
+    LigatureAttachment, Ref, Routine, Rule, RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
 };
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
@@ -24,7 +24,10 @@ const SHIFT: usize = 4;
 
 fn pad(out: &mut String, spaces: usize) {
     const SPACES: &str = "                ";
-    out.push_str(&SPACES[..spaces]);
+    match SPACES.get(..spaces) {
+        Some(pad) => out.push_str(pad),
+        None => out.extend(std::iter::repeat_n(' ', spaces)),
+    }
 }
 
 fn int(out: &mut String, value: impl itoa::Integer) {
@@ -595,19 +598,14 @@ impl Writer<'_, '_> {
                 RuleKind::Attachment(att) if !att.is_cursive() => {
                     top.statement(out);
                     let mut block = Block::new(1);
-                    for (pos, glyphs) in sort_by_anchor(&att.marks) {
-                        let key = (att.fullname.clone(), glyphs);
-                        if !self.st.mark_classes_done.contains(&key) {
-                            block.statement(out);
-                            out.push_str("markClass ");
-                            glyphref(out, &self.ff.syms, &key.1);
-                            out.push(' ');
-                            anchor(out, pos);
-                            out.push_str(" @");
-                            out.push_str(&att.fullname);
-                            out.push(';');
-                            self.st.mark_classes_done.insert(key);
-                        }
+                    self.mark_class(out, &mut block, &att.fullname, &att.marks);
+                    block.end(out);
+                }
+                RuleKind::LigatureAttachment(att) => {
+                    top.statement(out);
+                    let mut block = Block::new(1);
+                    for (name, marks) in &att.classes {
+                        self.mark_class(out, &mut block, name, marks);
                     }
                     block.end(out);
                 }
@@ -666,6 +664,25 @@ impl Writer<'_, '_> {
             self.ff.arena[rid].mark_filtering_set_as_class = Some(class);
         }
         Ok(())
+    }
+
+    /// The `markClass` statements of a mark class, one per anchor position,
+    /// that haven't been written yet.
+    fn mark_class(&mut self, out: &mut String, block: &mut Block, name: &str, marks: &Anchors) {
+        for (pos, glyphs) in sort_by_anchor(marks) {
+            let key = (name.to_string(), glyphs);
+            if !self.st.mark_classes_done.contains(&key) {
+                block.statement(out);
+                out.push_str("markClass ");
+                glyphref(out, &self.ff.syms, &key.1);
+                out.push(' ');
+                anchor(out, pos);
+                out.push_str(" @");
+                out.push_str(name);
+                out.push(';');
+                self.st.mark_classes_done.insert(key);
+            }
+        }
     }
 
     /// `Routine.asFeaAST`, serialised: a lookup block, or only its
@@ -779,6 +796,10 @@ impl Writer<'_, '_> {
                 self.attachment(out, att, level);
                 Ok(())
             }
+            RuleKind::LigatureAttachment(att) => {
+                self.ligature_attachment(out, att, level);
+                Ok(())
+            }
             RuleKind::Chaining {
                 input,
                 precontext,
@@ -867,6 +888,48 @@ impl Writer<'_, '_> {
                 out.push_str(&att.fullname);
                 out.push(';');
             }
+        }
+        block.end(out);
+    }
+
+    /// A mark-to-ligature rule, serialised: a `pos ligature` statement
+    /// (feaLib's `MarkLigPosStatement`) per ligature, as feaLib keeps only
+    /// one per glyph. Each component has its anchors with their mark
+    /// classes, or `<anchor NULL>`; anchors of a mark class without marks,
+    /// which is never defined, are left out.
+    fn ligature_attachment(&self, out: &mut String, att: &LigatureAttachment, level: usize) {
+        let syms = &self.ff.syms;
+        let mut block = Block::new(level + 1);
+        for (glyph, components) in &att.ligatures {
+            block.statement(out);
+            out.push_str("pos ligature ");
+            syms.write(out, *glyph);
+            for (i, anchors) in components.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                    pad(out, (level + 2) * SHIFT);
+                    out.push_str("ligComponent");
+                }
+                let mut none = true;
+                for (class, pos) in anchors {
+                    let (name, marks) = &att.classes[*class];
+                    if marks.is_empty() {
+                        continue;
+                    }
+                    none = false;
+                    out.push('\n');
+                    pad(out, (level + 3) * SHIFT);
+                    anchor(out, *pos);
+                    out.push_str(" mark @");
+                    out.push_str(name);
+                }
+                if none {
+                    out.push('\n');
+                    pad(out, (level + 3) * SHIFT);
+                    out.push_str("<anchor NULL>");
+                }
+            }
+            out.push(';');
         }
         block.end(out);
     }
