@@ -86,6 +86,11 @@
     </array>
     <key>openTypeOS2CodePageRanges</key>
     <array/>
+    <key>openTypeOS2FamilyClass</key>
+    <array>
+      <integer>0</integer>
+      <integer>0</integer>
+    </array>
     <key>openTypeOS2Panose</key>
     <array>
       <integer>0</integer>

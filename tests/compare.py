@@ -84,6 +84,11 @@ FIXES += [
         "        openTypeNameSampleText=_priorityOrder(20),\n",
         "        openTypeNameSampleText=_priorityOrder(19),\n",
     ),
+    (  # sFamilyClass, which extractor leaves out
+        "extractor/formats/opentype.py",
+        "    # XXX info.openTypeOS2FamilyClass\n",
+        "    info.openTypeOS2FamilyClass = [os2.sFamilyClass >> 8, os2.sFamilyClass & 0xFF]\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

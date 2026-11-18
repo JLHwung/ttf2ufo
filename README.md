@@ -94,6 +94,7 @@ Everything `extractufo` writes for a TrueType font:
     WWS, OBLIQUE); extractufo keeps only bits 1–4.
   - `openTypeNameSampleText` is name ID 19; extractufo reads ID 20, the
     PostScript CID findfont name.
+  - `openTypeOS2FamilyClass` is extracted from `sFamilyClass`.
 
 ## Not supported
 

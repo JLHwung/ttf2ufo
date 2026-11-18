@@ -95,3 +95,13 @@ fn sample_text_is_name_id_19() {
         Some(&Value::Str("Sample text".into()))
     );
 }
+
+/// extractor leaves out openTypeOS2FamilyClass.
+#[test]
+fn os2_family_class() {
+    let ufo = extract("FamilyClass");
+    assert_eq!(
+        ufo.info.get("openTypeOS2FamilyClass"),
+        Some(&Value::Array(vec![Value::Int(8), Value::Int(1)]))
+    );
+}

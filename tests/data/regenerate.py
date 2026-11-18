@@ -319,7 +319,8 @@ def write_test_fonts():
       (robotools/extractor#78);
     - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops;
     - SampleTextName.ttf: name IDs 19 (sample text) and 20, which extractor
-      takes for the sample text.
+      takes for the sample text;
+    - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -423,6 +424,10 @@ def write_test_fonts():
     font["name"].setName("Sample text", 19, 3, 1, 0x409)
     font["name"].setName("CIDFindfontName", 20, 3, 1, 0x409)
     font.save(deviations / "SampleTextName.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].sFamilyClass = 8 << 8 | 1  # sans serif, IBM neo-grotesque gothic
+    font.save(deviations / "FamilyClass.ttf")
 
 
 def main():

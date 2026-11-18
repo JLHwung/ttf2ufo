@@ -364,6 +364,17 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         "openTypeOS2Panose",
         int_list(&p.iter().map(|v| *v as i64).collect::<Vec<_>>()),
     );
+    // class ID (high byte) and subclass ID (low byte), which ufoLib limits to
+    // 0-14 and 0-15; extractor leaves this out
+    let family_class = os2.s_family_class();
+    let (class_id, subclass_id) = ((family_class >> 8) as i64, (family_class & 0xFF) as i64);
+    if (0..=14).contains(&class_id) && (0..=15).contains(&subclass_id) {
+        set(
+            &mut info,
+            "openTypeOS2FamilyClass",
+            int_list(&[class_id, subclass_id]),
+        );
+    }
     let ranges = bits(os2.ul_unicode_range_1() as u64, 0)
         .into_iter()
         .chain(bits(os2.ul_unicode_range_2() as u64, 32))
