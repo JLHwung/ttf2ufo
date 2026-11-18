@@ -135,6 +135,11 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
   - Mark-to-ligature lookups, which fontFeatures doesn't unparse, are
     written as `pos ligature` rules, one per ligature, with mark classes
     named after the lookup (`MarkToLigature12_0`, …).
+  - Mark-to-ligature lookups of the `mark` and `mkmk` features give glyph
+    anchors too, as mark-to-base and mark-to-mark ones do in extractufo:
+    `Anchor-N_1`, `Anchor-N_2`, … on a ligature's components (the names
+    ufo2ft reads) and `_Anchor-N` on the marks, numbered after the other
+    anchors.
 
 ## Not supported
 

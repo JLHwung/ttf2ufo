@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use read_fonts::tables::gpos::{
-    AnchorTable, Gpos, MarkBasePos, MarkMarkPos, PairPos, PositionLookup, PositionSubtables,
+    AnchorTable, Gpos, MarkBasePos, MarkLigPos, MarkLigPosFormat1, MarkMarkPos, PairPos,
+    PositionLookup, PositionSubtables,
 };
 use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
@@ -710,5 +711,91 @@ pub fn extract_anchors(
             });
         }
     }
+
+    // Mark-to-ligature lookups, which extractor skips: a group per class of
+    // each subtable, numbered after the others, so that their names stay.
+    // A ligature's anchors are named as ufo2ft reads them, with the
+    // component number: Anchor-N_1, Anchor-N_2, ...
+    let mut groups: Vec<LigatureGroup> = Vec::new();
+    for index in lookups_by_script(&gpos, &["mark", "mkmk"])?
+        .into_iter()
+        .flatten()
+    {
+        let lookup = gpos_lookup(&gpos, index)?;
+        if !matches!(lookup.lookup_type(), 5 | 9) {
+            continue;
+        }
+        let PositionSubtables::MarkToLig(subtables) = lookup.subtables()? else {
+            continue;
+        };
+        for t in subtables.iter() {
+            let MarkLigPos::Format1(t) = t? else {
+                continue;
+            };
+            groups.extend(ligature_groups(&t, names)?);
+        }
+    }
+    for (i, (ligatures, marks)) in groups.iter().enumerate() {
+        let gi = all.len() + i;
+        for (glyph, anchors) in ligatures {
+            for (component, (x, y)) in anchors {
+                out.entry(glyph.clone()).or_default().push(Anchor {
+                    x: *x,
+                    y: *y,
+                    name: format!("Anchor-{gi}_{component}"),
+                });
+            }
+        }
+        for (glyph, (x, y)) in marks {
+            out.entry(glyph.clone()).or_default().push(Anchor {
+                x: *x,
+                y: *y,
+                name: format!("_Anchor-{gi}"),
+            });
+        }
+    }
     Ok(out)
+}
+
+/// A mark-to-ligature class: each ligature's (component number from 1,
+/// anchor) pairs, and the marks' anchors.
+type LigatureGroup = (
+    IndexMap<String, Vec<(usize, (i64, i64))>>,
+    IndexMap<String, (i64, i64)>,
+);
+
+/// The anchor groups of a mark-to-ligature subtable, one per mark class.
+fn ligature_groups(t: &MarkLigPosFormat1, names: &GlyphOrder) -> Result<Vec<LigatureGroup>, Error> {
+    let xy = |a: &AnchorTable| (a.x_coordinate() as i64, a.y_coordinate() as i64);
+    let lig_cov = coverage_glyphs(names, &t.ligature_coverage()?)?;
+    let mark_cov = coverage_glyphs(names, &t.mark_coverage()?)?;
+    let classes = t.mark_class_count() as usize;
+    let mut groups: Vec<LigatureGroup> = vec![Default::default(); classes];
+    let array = t.ligature_array()?;
+    for (glyph, attach) in lig_cov.iter().zip(array.ligature_attaches().iter()) {
+        let attach = attach?;
+        for (ci, record) in attach.component_records().iter().enumerate() {
+            let record = record?;
+            let anchors = record.ligature_anchors(attach.offset_data());
+            for (class, anchor) in anchors.iter().enumerate().take(classes) {
+                if let Some(anchor) = anchor {
+                    let anchor = xy(&anchor?);
+                    groups[class]
+                        .0
+                        .entry(glyph.clone())
+                        .or_default()
+                        .push((ci + 1, anchor));
+                }
+            }
+        }
+    }
+    let marks = t.mark_array()?;
+    for (glyph, record) in mark_cov.iter().zip(marks.mark_records()) {
+        let class = record.mark_class() as usize;
+        if class < classes {
+            let anchor = xy(&record.mark_anchor(marks.offset_data())?);
+            groups[class].1.insert(glyph.clone(), anchor);
+        }
+    }
+    Ok(groups)
 }

@@ -336,7 +336,7 @@ def write_test_fonts():
       that need escaping, which fontFeatures leaves out;
     - BaseTable.ttf: a BASE table, with records FEA can and can't write;
     - MarkToLigature.ttf: mark-to-ligature attachment, which fontFeatures
-      doesn't unparse.
+      doesn't unparse and extractor takes no anchors from.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable

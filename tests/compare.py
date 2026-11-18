@@ -460,6 +460,66 @@ FIXES += [
         "            )\n"
         "        return b, []\n"
     ),
+    (  # mark-to-ligature anchors, which extractor skips
+        "extractor/formats/opentype.py",
+        '            destination[mark].appendAnchor({"x": markAnchors[mark]["x"], "y": markAnchors[mark]["y"], "name": f"_Anchor-{groupIndex}"})\n',
+        '            destination[mark].appendAnchor({"x": markAnchors[mark]["x"], "y": markAnchors[mark]["y"], "name": f"_Anchor-{groupIndex}"})\n'
+        "\n"
+        "    # mark-to-ligature lookups: groups numbered after the others\n"
+        "    groups = _gatherLigatureAnchors(gpos, scriptOrder)\n"
+        "    for groupIndex, (ligatures, marks) in enumerate(groups, len(anchorGroups)):\n"
+        "        for glyph, anchors in ligatures.items():\n"
+        "            for component, x, y in anchors:\n"
+        '                name = f"Anchor-{groupIndex}_{component}"\n'
+        '                destination[glyph].appendAnchor({"x": x, "y": y, "name": name})\n'
+        "        for mark, (x, y) in marks.items():\n"
+        '            name = f"_Anchor-{groupIndex}"\n'
+        '            destination[mark].appendAnchor({"x": x, "y": y, "name": name})\n'
+        "\n"
+        "\n"
+        "def _gatherLigatureAnchors(gpos, scriptOrder):\n"
+        '    lookupIndexes = _gatherLookupIndexes(gpos, ["mark", "mkmk"])\n'
+        "    groups = []\n"
+        "    seenLookups = set()\n"
+        "    for script in scriptOrder:\n"
+        "        for lookupIndex in lookupIndexes[script]:\n"
+        "            if lookupIndex in seenLookups:\n"
+        "                continue\n"
+        "            seenLookups.add(lookupIndex)\n"
+        "            lookup = gpos.LookupList.Lookup[lookupIndex]\n"
+        "            subtables = lookup.SubTable\n"
+        "            if lookup.LookupType == 9:\n"
+        "                if subtables[0].ExtensionLookupType != 5:\n"
+        "                    continue\n"
+        "                subtables = [s.ExtSubTable for s in subtables]\n"
+        "            elif lookup.LookupType != 5:\n"
+        "                continue\n"
+        "            for subtable in subtables:\n"
+        "                if subtable.Format != 1:\n"
+        "                    continue\n"
+        "                classes = [({}, {}) for i in range(subtable.ClassCount)]\n"
+        "                ligatureGlyphs = subtable.LigatureCoverage.glyphs\n"
+        "                attaches = subtable.LigatureArray.LigatureAttach\n"
+        "                for glyph, attach in zip(ligatureGlyphs, attaches):\n"
+        "                    for component, record in enumerate(attach.ComponentRecord, 1):\n"
+        "                        for classId, anchor in enumerate(record.LigatureAnchor):\n"
+        "                            if anchor is None or classId >= len(classes):\n"
+        "                                continue\n"
+        "                            ligatures = classes[classId][0]\n"
+        "                            ligatures.setdefault(glyph, []).append(\n"
+        "                                (component, anchor.XCoordinate, anchor.YCoordinate)\n"
+        "                            )\n"
+        "                markGlyphs = subtable.MarkCoverage.glyphs\n"
+        "                for glyph, record in zip(markGlyphs, subtable.MarkArray.MarkRecord):\n"
+        "                    if record.Class < len(classes):\n"
+        "                        anchor = record.MarkAnchor\n"
+        "                        classes[record.Class][1][glyph] = (\n"
+        "                            anchor.XCoordinate,\n"
+        "                            anchor.YCoordinate,\n"
+        "                        )\n"
+        "                groups.extend(classes)\n"
+        "    return groups\n"
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

@@ -267,3 +267,28 @@ fn mark_to_ligature() {
         assert!(ufo.features.contains(expected), "{}", ufo.features);
     }
 }
+
+/// extractor takes anchors from mark-to-base and mark-to-mark lookups only.
+/// Mark-to-ligature anchors get the component number, as ufo2ft reads them.
+#[test]
+fn mark_to_ligature_anchors() {
+    let ufo = extract("MarkToLigature");
+    assert_eq!(
+        anchors(&ufo, "f_i"),
+        [
+            anchor(150, 700, "Anchor-0_1"),
+            anchor(400, 700, "Anchor-0_2"),
+            anchor(150, -100, "Anchor-1_1"),
+        ]
+    );
+    assert_eq!(
+        anchors(&ufo, "f_f_i"),
+        [
+            anchor(100, 700, "Anchor-0_1"),
+            anchor(500, 700, "Anchor-0_3"),
+            anchor(500, -100, "Anchor-1_3"),
+        ]
+    );
+    assert_eq!(anchors(&ufo, "gravecomb"), [anchor(0, 500, "_Anchor-0")]);
+    assert_eq!(anchors(&ufo, "dotbelowcomb"), [anchor(0, -50, "_Anchor-1")]);
+}
