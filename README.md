@@ -163,7 +163,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   - OS/2 version 5's optical size range, which `fontinfo.plist` has no
     field for, is written to a `table OS/2` block, in twips as the FEA spec
     has it. feaLib reads `LowerOpSize` and `UpperOpSize` as points, so a
-    font it builds gets 20 times the size.
+    font it builds gets 20 times the size
+    ([fonttools/fonttools#4446](https://github.com/fonttools/fonttools/issues/4446)).
 
 ## Not supported
 

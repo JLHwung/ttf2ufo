@@ -1161,8 +1161,8 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
     }
     out.push_str("\n} GDEF;\n");
     // OS/2 version 5's optical size range, which fontinfo.plist can't hold,
-    // in twips as the FEA spec has it (feaLib 4.61 reads points, which is
-    // a feaLib bug)
+    // in twips as the FEA spec has it (feaLib 4.61 reads points:
+    // fonttools/fonttools#4446)
     if let Some((lower, upper)) = ff.optical_size {
         top.statement(&mut out);
         write!(
