@@ -292,3 +292,20 @@ fn mark_to_ligature_anchors() {
     assert_eq!(anchors(&ufo, "gravecomb"), [anchor(0, 500, "_Anchor-0")]);
     assert_eq!(anchors(&ufo, "dotbelowcomb"), [anchor(0, -50, "_Anchor-1")]);
 }
+
+/// extractor takes no anchors from cursive lookups.
+#[test]
+fn cursive_anchors() {
+    let ufo = extract("Cursive");
+    assert_eq!(
+        anchors(&ufo, "a"),
+        [
+            anchor(0, 0, "entry.1.RTL"),
+            anchor(500, 100, "exit.1.RTL"),
+            anchor(5, 5, "entry.2.LTR"),
+            anchor(495, 105, "exit.2.LTR"),
+        ]
+    );
+    assert_eq!(anchors(&ufo, "b"), [anchor(400, 50, "exit.1.RTL")]);
+    assert_eq!(anchors(&ufo, "c"), [anchor(10, 20, "entry.2.LTR")]);
+}

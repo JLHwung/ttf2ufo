@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use read_fonts::tables::gpos::{
-    AnchorTable, Gpos, MarkBasePos, MarkLigPos, MarkLigPosFormat1, MarkMarkPos, PairPos,
-    PositionLookup, PositionSubtables,
+    AnchorTable, CursivePos, Gpos, MarkBasePos, MarkLigPos, MarkLigPosFormat1, MarkMarkPos,
+    PairPos, PositionLookup, PositionSubtables,
 };
 use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
@@ -754,8 +754,64 @@ pub fn extract_anchors(
             });
         }
     }
+
+    // Cursive lookups of the curs feature, which extractor skips: entry and
+    // exit anchors as ufo2ft reads them, numbered when there are several
+    // lookups (entry.1, entry.2, ...), with the direction of the lookup's
+    // RightToLeft flag (.RTL or .LTR) so that ufo2ft doesn't guess it from
+    // the glyphs' scripts.
+    let mut cursive: Vec<(bool, IndexMap<String, CursiveAnchors>)> = Vec::new();
+    for index in lookups_by_script(&gpos, &["curs"])?.into_iter().flatten() {
+        let lookup = gpos_lookup(&gpos, index)?;
+        if !matches!(lookup.lookup_type(), 3 | 9) {
+            continue;
+        }
+        let PositionSubtables::Cursive(subtables) = lookup.subtables()? else {
+            continue;
+        };
+        let xy = |a: &AnchorTable| (a.x_coordinate() as i64, a.y_coordinate() as i64);
+        // as in OpenType, a glyph's first subtable is the one that applies
+        let mut glyphs = IndexMap::new();
+        for t in subtables.iter() {
+            let CursivePos::Format1(t) = t? else {
+                continue;
+            };
+            let coverage = coverage_glyphs(names, &t.coverage()?)?;
+            for (glyph, record) in coverage.into_iter().zip(t.entry_exit_record()) {
+                if glyphs.contains_key(&glyph) {
+                    continue;
+                }
+                let entry = record.entry_anchor(t.offset_data()).transpose()?;
+                let exit = record.exit_anchor(t.offset_data()).transpose()?;
+                glyphs.insert(glyph, (entry.map(|a| xy(&a)), exit.map(|a| xy(&a))));
+            }
+        }
+        cursive.push((lookup.lookup_flag().to_bits() & 1 != 0, glyphs));
+    }
+    for (i, (rtl, glyphs)) in cursive.iter().enumerate() {
+        let number = if cursive.len() > 1 {
+            format!(".{}", i + 1)
+        } else {
+            String::new()
+        };
+        let direction = if *rtl { "RTL" } else { "LTR" };
+        for (glyph, (entry, exit)) in glyphs {
+            for (kind, anchor) in [("entry", entry), ("exit", exit)] {
+                if let Some((x, y)) = anchor {
+                    out.entry(glyph.clone()).or_default().push(Anchor {
+                        x: *x,
+                        y: *y,
+                        name: format!("{kind}{number}.{direction}"),
+                    });
+                }
+            }
+        }
+    }
     Ok(out)
 }
+
+/// A glyph's entry and exit anchors in a cursive lookup.
+type CursiveAnchors = (Option<(i64, i64)>, Option<(i64, i64)>);
 
 /// A mark-to-ligature class: each ligature's (component number from 1,
 /// anchor) pairs, and the marks' anchors.

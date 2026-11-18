@@ -140,6 +140,11 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     `Anchor-N_1`, `Anchor-N_2`, … on a ligature's components (the names
     ufo2ft reads) and `_Anchor-N` on the marks, numbered after the other
     anchors.
+  - Cursive lookups of the `curs` feature give `entry` and `exit` anchors,
+    as ufo2ft reads them: numbered when there are several lookups
+    (`entry.1`, `entry.2`, …), and with the direction of the lookup's
+    RightToLeft flag (`entry.RTL`, `exit.1.LTR`, …), which ufo2ft would
+    otherwise guess from the glyphs' scripts.
 
 ## Not supported
 

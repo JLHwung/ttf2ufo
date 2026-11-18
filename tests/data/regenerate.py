@@ -336,7 +336,9 @@ def write_test_fonts():
       that need escaping, which fontFeatures leaves out;
     - BaseTable.ttf: a BASE table, with records FEA can and can't write;
     - MarkToLigature.ttf: mark-to-ligature attachment, which fontFeatures
-      doesn't unparse and extractor takes no anchors from.
+      doesn't unparse and extractor takes no anchors from;
+    - Cursive.ttf: two cursive lookups, which extractor takes no anchors
+      from.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -632,6 +634,23 @@ def write_test_fonts():
         } mark;
         ''')
     font.save(deviations / "MarkToLigature.ttf")
+
+    names = [".notdef", "a", "b", "c"]
+    font = _small_font(names, {}, '''
+        feature curs {
+            lookup RTL {
+                lookupflag RightToLeft IgnoreMarks;
+                pos cursive a <anchor 0 0> <anchor 500 100>;
+                pos cursive b <anchor NULL> <anchor 400 50>;
+            } RTL;
+            lookup LTR {
+                lookupflag 0;
+                pos cursive c <anchor 10 20> <anchor NULL>;
+                pos cursive a <anchor 5 5> <anchor 495 105>;
+            } LTR;
+        } curs;
+        ''')
+    font.save(deviations / "Cursive.ttf")
 
 
 def main():

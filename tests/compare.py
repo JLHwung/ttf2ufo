@@ -520,6 +520,57 @@ FIXES += [
         "                groups.extend(classes)\n"
         "    return groups\n"
     ),
+    (  # cursive entry and exit anchors, which extractor skips
+        "extractor/formats/opentype.py",
+        '            destination[mark].appendAnchor({"x": x, "y": y, "name": name})\n',
+        '            destination[mark].appendAnchor({"x": x, "y": y, "name": name})\n'
+        "\n"
+        "    # cursive attachment: entry and exit anchors, numbered if there are\n"
+        "    # several lookups, with the direction of the RightToLeft flag\n"
+        "    cursive = _gatherCursiveAnchors(gpos, scriptOrder)\n"
+        "    for i, (rtl, glyphs) in enumerate(cursive, 1):\n"
+        '        number = f".{i}" if len(cursive) > 1 else ""\n'
+        '        direction = ".RTL" if rtl else ".LTR"\n'
+        "        for glyph, anchors in glyphs.items():\n"
+        '            for kind, anchor in zip(("entry", "exit"), anchors):\n'
+        "                if anchor is not None:\n"
+        "                    name = kind + number + direction\n"
+        "                    x, y = anchor\n"
+        '                    destination[glyph].appendAnchor({"x": x, "y": y, "name": name})\n'
+        "\n"
+        "\n"
+        "def _gatherCursiveAnchors(gpos, scriptOrder):\n"
+        '    lookupIndexes = _gatherLookupIndexes(gpos, ["curs"])\n'
+        "    lookups = []\n"
+        "    seenLookups = set()\n"
+        "    for script in scriptOrder:\n"
+        "        for lookupIndex in lookupIndexes[script]:\n"
+        "            if lookupIndex in seenLookups:\n"
+        "                continue\n"
+        "            seenLookups.add(lookupIndex)\n"
+        "            lookup = gpos.LookupList.Lookup[lookupIndex]\n"
+        "            subtables = lookup.SubTable\n"
+        "            if lookup.LookupType == 9:\n"
+        "                if subtables[0].ExtensionLookupType != 3:\n"
+        "                    continue\n"
+        "                subtables = [s.ExtSubTable for s in subtables]\n"
+        "            elif lookup.LookupType != 3:\n"
+        "                continue\n"
+        "            glyphs = {}\n"
+        "            for subtable in subtables:\n"
+        "                if subtable.Format != 1:\n"
+        "                    continue\n"
+        "                records = subtable.EntryExitRecord\n"
+        "                for glyph, record in zip(subtable.Coverage.glyphs, records):\n"
+        "                    if glyph in glyphs:\n"
+        "                        continue\n"
+        "                    glyphs[glyph] = tuple(\n"
+        "                        None if a is None else (a.XCoordinate, a.YCoordinate)\n"
+        "                        for a in (record.EntryAnchor, record.ExitAnchor)\n"
+        "                    )\n"
+        "            lookups.append((bool(lookup.LookupFlag & 1), glyphs))\n"
+        "    return lookups\n"
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [
