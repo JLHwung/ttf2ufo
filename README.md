@@ -72,6 +72,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   ([robotools/extractor#80](https://github.com/robotools/extractor/issues/80)).
 - A name record that can't be decoded is skipped; extractufo 0.8.1 fails
   ([robotools/extractor#78](https://github.com/robotools/extractor/issues/78)).
+  So is one whose string isn't valid in XML, such as one with a control
+  character, which extractufo fails to write.
 - An OS/2 weight class outside 1–1000 is left out; ufoLib2 rejects it, so
   extractufo fails.
 - A font without an OS/2 table, as some Apple fonts are, is extracted
@@ -169,8 +171,10 @@ CFF-flavored (`.otf`) fonts stop with an error.
 
 Where extractufo itself fails, ttf2ufo fails too rather than writing a UFO:
 for example point-matched components, a non-ASCII OS/2 vendor ID, cmap
-formats 8 and 10 on a Unicode platform, strings that are not valid in XML,
-cyclic components, and unnamed lookups in a feaLib `Debg` table.
+formats 8 and 10 on a Unicode platform, strings other than name records
+that are not valid in XML (such as glyph names), cyclic components,
+unnamed lookups in a feaLib `Debg` table, and layout tables that fontTools
+can't read.
 
 ## Tests
 

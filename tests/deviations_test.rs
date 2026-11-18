@@ -381,3 +381,14 @@ fn null_feature_list() {
     let ufo = extract("NullFeatureList");
     assert_eq!(kerning(&ufo), [("A".into(), "B".into(), -20)]);
 }
+
+/// A name record with a control character makes extractor's UFO
+/// unwritable; it is skipped like an undecodable one.
+#[test]
+fn control_character_name_record_is_skipped() {
+    let ufo = extract("ControlCharacterName");
+    assert_eq!(
+        ufo.info.get("openTypeNameUniqueID"),
+        Some(&Value::Str("Unique".into()))
+    );
+}

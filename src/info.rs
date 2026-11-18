@@ -347,7 +347,11 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             .to_vec();
         // A record that doesn't decode is skipped, as on extractor's master
         // (robotools/extractor#78); 0.8.1 fails on it.
-        let s = match decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw) {
+        // A string that isn't valid in XML, such as one with a control
+        // character, would make the UFO unwritable, as extractor's is.
+        let decoded = decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw)
+            .and_then(|s| crate::plist::check_xml_str(&s).map(|()| s));
+        let s = match decoded {
             Ok(s) => s,
             Err(e) => {
                 eprintln!(

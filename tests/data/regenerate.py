@@ -347,7 +347,9 @@ def write_test_fonts():
     - NoOS2.ttf: no OS/2 table, which extractor fails on;
     - NullFeatureList.ttf: a GPOS with a null FeatureList and LookupList and
       a GSUB with a null ScriptList, which extractor fails on, and a 'kern'
-      table.
+      table;
+    - ControlCharacterName.ttf: a name record with a control character,
+      which extractor then fails to write.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -734,6 +736,11 @@ def write_test_fonts():
     pairs.coverage, pairs.kernTable = 0x01, {("A", "B"): -20}
     font["kern"].kernTables = [pairs]
     font.save(deviations / "NullFeatureList.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["name"].setName("\x01", 3, 1, 0, 0)  # comes before the Windows one
+    font["name"].setName("Unique", 3, 3, 1, 0x409)
+    font.save(deviations / "ControlCharacterName.ttf")
 
 
 def main():

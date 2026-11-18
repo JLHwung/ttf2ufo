@@ -165,6 +165,17 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # a name record that isn't valid in XML skipped, as an undecodable one
+        "extractor/formats/opentype.py",
+        "        except UnicodeDecodeError:\n            continue\n",
+        "        except UnicodeDecodeError:\n"
+        "            continue\n"
+        "        if any(\n"
+        "            (ord(c) < 0x20 and c not in \"\\t\\n\\r\") or c in \"\\ufffe\\uffff\"\n"
+        "            for c in string\n"
+        "        ):\n"
+        "            continue\n",
+    ),
     (  # a GPOS with a null ScriptList or FeatureList has no kerning or anchors
         "extractor/formats/opentype.py",
         "    scripts = []\n    for scriptRecord in gpos.ScriptList.ScriptRecord:\n",
