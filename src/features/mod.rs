@@ -47,5 +47,13 @@ pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Er
     ff.lig_carets = tables::lig_carets(font, &mut ff.syms)?;
     ff.feature_params = tables::feature_params(font)?;
     ff.base_axes = tables::base_axes(font)?;
+    if let Ok(os2) = font.os2()
+        && let (Some(lower), Some(upper)) = (
+            os2.us_lower_optical_point_size(),
+            os2.us_upper_optical_point_size(),
+        )
+    {
+        ff.optical_size = Some((lower, upper));
+    }
     fea::as_fea(&mut ff)
 }

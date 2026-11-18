@@ -338,7 +338,8 @@ def write_test_fonts():
     - MarkToLigature.ttf: mark-to-ligature attachment, which fontFeatures
       doesn't unparse and extractor takes no anchors from;
     - Cursive.ttf: two cursive lookups, which extractor takes no anchors
-      from.
+      from;
+    - OpticalSize.ttf: an OS/2 version 5 optical size range.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -651,6 +652,13 @@ def write_test_fonts():
         } curs;
         ''')
     font.save(deviations / "Cursive.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].version = 5
+    # fontTools has these in points; the font has 120 and 240 twips
+    font["OS/2"].usLowerOpticalPointSize = 6
+    font["OS/2"].usUpperOpticalPointSize = 12
+    font.save(deviations / "OpticalSize.ttf")
 
 
 def main():

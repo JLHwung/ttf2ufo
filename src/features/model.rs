@@ -312,6 +312,9 @@ pub struct FontFeatures<'a> {
     pub feature_params: IndexMap<String, FeatureParams>,
     /// The BASE table's axes, as FEA can write them.
     pub base_axes: Vec<BaseAxis>,
+    /// OS/2 version 5's (usLowerOpticalPointSize, usUpperOpticalPointSize)
+    /// in twips, which fontinfo.plist has no field for.
+    pub optical_size: Option<(u16, u16)>,
 }
 
 /// A BASE axis as feaLib's `BaseAxis` holds it.
@@ -375,6 +378,7 @@ impl<'a> FontFeatures<'a> {
             lig_carets: Vec::new(),
             feature_params: IndexMap::new(),
             base_axes: Vec::new(),
+            optical_size: None,
         }
     }
 

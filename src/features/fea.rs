@@ -1160,6 +1160,17 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         out.push(';');
     }
     out.push_str("\n} GDEF;\n");
+    // OS/2 version 5's optical size range, which fontinfo.plist can't hold,
+    // in twips as the FEA spec has it (feaLib 4.61 reads points, which is
+    // a feaLib bug)
+    if let Some((lower, upper)) = ff.optical_size {
+        top.statement(&mut out);
+        write!(
+            out,
+            "table OS/2 {{\n    LowerOpSize {lower};\n    UpperOpSize {upper};\n}} OS/2;\n"
+        )
+        .unwrap();
+    }
     // the BASE table, which fontFeatures leaves out, as feaLib's BaseAxis
     // writes it (MinMax lines unindented, blank lines between them)
     if !ff.base_axes.is_empty() {

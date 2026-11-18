@@ -355,6 +355,29 @@ FIXES += [
         "        ff.scratch[\"featureParams\"] = _featureParams(source)\n"
         "        ff.scratch[\"baseAxes\"] = _baseAxes(source)\n",
     ),
+    (  # OS/2 version 5's optical size range, in twips as FEA has it (fontTools
+        # reads points): read it...
+        "extractor/formats/opentype.py",
+        "        ff.scratch[\"baseAxes\"] = _baseAxes(source)\n",
+        "        ff.scratch[\"baseAxes\"] = _baseAxes(source)\n"
+        "        if \"OS/2\" in source and source[\"OS/2\"].version >= 5:\n"
+        "            os2 = source[\"OS/2\"]\n"
+        "            ff.scratch[\"opticalSize\"] = (\n"
+        "                round(os2.usLowerOpticalPointSize * 20),\n"
+        "                round(os2.usUpperOpticalPointSize * 20),\n"
+        "            )\n",
+    ),
+    (  # ...and write it after the GDEF block
+        "fontFeatures/feaLib/FontFeatures.py",
+        "        ff.statements.append(gdef)\n",
+        "        ff.statements.append(gdef)\n"
+        "    if \"opticalSize\" in self.scratch:\n"
+        "        os2 = feaast.TableBlock(\"OS/2\")\n"
+        "        lower, upper = self.scratch[\"opticalSize\"]\n"
+        "        os2.statements.append(feaast.OS2Field(\"loweropsize\", lower))\n"
+        "        os2.statements.append(feaast.OS2Field(\"upperopsize\", upper))\n"
+        "        ff.statements.append(os2)\n",
+    ),
     (  # ...and write it after the GDEF block
         "fontFeatures/feaLib/FontFeatures.py",
         "        ff.statements.append(gdef)\n",

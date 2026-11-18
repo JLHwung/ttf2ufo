@@ -309,3 +309,16 @@ fn cursive_anchors() {
     assert_eq!(anchors(&ufo, "b"), [anchor(400, 50, "exit.1.RTL")]);
     assert_eq!(anchors(&ufo, "c"), [anchor(10, 20, "entry.2.LTR")]);
 }
+
+/// fontinfo.plist has no field for OS/2 version 5's optical size range;
+/// features.fea can hold it, in twips.
+#[test]
+fn optical_size() {
+    let ufo = extract("OpticalSize");
+    let os2 = "table OS/2 {
+    LowerOpSize 120;
+    UpperOpSize 240;
+} OS/2;
+";
+    assert!(ufo.features.contains(os2), "{}", ufo.features);
+}

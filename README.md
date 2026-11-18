@@ -62,7 +62,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
 - `kerning.plist` and `groups.plist` from GPOS pair positioning (or `kern`);
 - `features.fea`, a port of fontFeatures' `unparse(font, do_gdef=True).asFea()`,
   with what fontFeatures leaves out: mark-to-ligature lookups, feature
-  parameters, ligature carets and the BASE table.
+  parameters, ligature carets, the BASE table and the OS/2 optical size
+  range.
 
 ## Differences from extractufo
 
@@ -148,6 +149,10 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
     (`entry.1`, `entry.2`, …), and with the direction of the lookup's
     RightToLeft flag (`entry.RTL`, `exit.1.LTR`, …), which ufo2ft would
     otherwise guess from the glyphs' scripts.
+  - OS/2 version 5's optical size range, which `fontinfo.plist` has no
+    field for, is written to a `table OS/2` block, in twips as the FEA spec
+    has it. feaLib reads `LowerOpSize` and `UpperOpSize` as points, so a
+    font it builds gets 20 times the size.
 
 ## Not supported
 
