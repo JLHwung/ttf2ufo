@@ -165,6 +165,84 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # 'kern' formats 2 and 3 (class-based) as pairs; other formats, which
+        # extractor fails on, skipped
+        "extractor/formats/opentype.py",
+        "def _extractOpenTypeKerningFromKern(source):\n",
+        "def _classKernSubtable(source, subtable, apple):\n"
+        '    """A format 2 or 3 \'kern\' subtable, which fontTools keeps as bytes, as\n'
+        '    a format 0 one: its nonzero pairs, coverage and header layout."""\n'
+        "    import struct\n"
+        "    from types import SimpleNamespace\n"
+        "\n"
+        "    data = subtable.data\n"
+        "    header = 8 if apple else 6\n"
+        "\n"
+        "    def u(at, n):\n"
+        '        return int.from_bytes(struct.unpack(">%ds" % n, data[at : at + n])[0], "big")\n'
+        "\n"
+        "    def s16(at):\n"
+        '        return struct.unpack(">h", data[at : at + 2])[0]\n'
+        "\n"
+        "    glyph = source.getGlyphName\n"
+        "    pairs = {}\n"
+        "    if subtable.format not in (2, 3):\n"
+        '        print("  Skipping a \'kern\' subtable of format %d" % subtable.format)\n'
+        "        return None\n"
+        "    try:\n"
+        "        if subtable.format == 2:\n"
+        "            left, right, array = u(header + 2, 2), u(header + 4, 2), u(header + 6, 2)\n"
+        "\n"
+        "            def classes(at):\n"
+        "                first = u(at, 2)\n"
+        "                return [(first + i, u(at + 4 + 2 * i, 2)) for i in range(u(at + 2, 2))]\n"
+        "\n"
+        "            for l, row in classes(left):\n"
+        "                if row < array:\n"
+        "                    continue\n"
+        "                for r, column in classes(right):\n"
+        "                    value = s16(row + column)\n"
+        "                    if value:\n"
+        "                        pairs[glyph(l), glyph(r)] = value\n"
+        "        else:\n"
+        "            glyphs = u(header, 2)\n"
+        "            values, leftCount, rightCount = u(header + 2, 1), u(header + 3, 1), u(header + 4, 1)\n"
+        "            valuesAt = header + 6\n"
+        "            leftAt = valuesAt + 2 * values\n"
+        "            rightAt = leftAt + glyphs\n"
+        "            indexAt = rightAt + glyphs\n"
+        "            for l in range(glyphs):\n"
+        "                lc = u(leftAt + l, 1)\n"
+        "                if lc >= leftCount:\n"
+        "                    raise IndexError(lc)\n"
+        "                for r in range(glyphs):\n"
+        "                    rc = u(rightAt + r, 1)\n"
+        "                    if rc >= rightCount:\n"
+        "                        raise IndexError(rc)\n"
+        "                    index = u(indexAt + lc * rightCount + rc, 1)\n"
+        "                    if index >= values:\n"
+        "                        raise IndexError(index)\n"
+        "                    value = s16(valuesAt + 2 * index)\n"
+        "                    if value:\n"
+        "                        pairs[glyph(l), glyph(r)] = value\n"
+        "        coverage = data[4 if apple else 5]\n"
+        "    except (struct.error, IndexError):\n"
+        '        print("  Skipping a malformed \'kern\' subtable of format %d" % subtable.format)\n'
+        "        return None\n"
+        "    return SimpleNamespace(version=0, apple=apple, coverage=coverage, kernTable=pairs)\n"
+        "\n"
+        "\n"
+        "def _extractOpenTypeKerningFromKern(source):\n"
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "        if subtable.version != 0:\n",
+        '        if not hasattr(subtable, "kernTable"):\n'
+        "            subtable = _classKernSubtable(source, subtable, kern.version == 1.0)\n"
+        "            if subtable is None:\n"
+        "                continue\n"
+        "        if subtable.version != 0:\n"
+    ),
     (  # GDEF ligature carets: read them...
         "fontFeatures/ttLib/GDEFUnparser.py",
         "        if self.table.GlyphClassDef is not None:\n",

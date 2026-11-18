@@ -121,7 +121,10 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
     cross-stream, minimum or variation ones), and adds up a pair's values
     across subtables unless one has the override bit, as OpenType does;
     extractufo merges every subtable, a later value replacing an earlier
-    one.
+    one. Class-based subtables (format 2, and Apple's format 3) are read as
+    glyph pairs; extractufo fails on them. Other formats, such as Apple's
+    contextual format 1, which kerning.plist can't hold, are skipped with
+    a warning.
   - GDEF ligature carets are written to `features.fea`'s GDEF block, as
     `LigatureCaretByPos` (CaretValue formats 1 and 3; FEA has no device
     tables there) or `LigatureCaretByIndex` (format 2); a ligature whose

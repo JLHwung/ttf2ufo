@@ -322,3 +322,39 @@ fn optical_size() {
 ";
     assert!(ufo.features.contains(os2), "{}", ufo.features);
 }
+
+fn kerning(ufo: &Ufo) -> Vec<(String, String, i64)> {
+    let mut out = Vec::new();
+    for (left, row) in &ufo.kerning {
+        let Value::Dict(row) = row else {
+            panic!("{row:?}")
+        };
+        for (right, value) in row {
+            let Value::Int(value) = value else {
+                panic!("{value:?}")
+            };
+            out.push((left.clone(), right.clone(), *value));
+        }
+    }
+    out
+}
+
+/// extractor fails on 'kern' subtables other than format 0. Class-based
+/// ones (format 2, Apple's format 3) are read as pairs, added to the
+/// others; format 1 is skipped.
+#[test]
+fn class_based_kern_subtables() {
+    let pair = |l: &str, r: &str, v| (l.to_string(), r.to_string(), v);
+    assert_eq!(
+        kerning(&extract("KernClasses")),
+        [
+            pair("A", "C", -15),
+            pair("B", "C", -20),
+            pair("B", "D", -30)
+        ]
+    );
+    let apple = kerning(&extract("KernClassesApple"));
+    assert_eq!(apple.len(), 10, "{apple:?}");
+    assert!(apple.contains(&pair("A", "B", -15)), "{apple:?}");
+    assert!(apple.contains(&pair("B", "D", 25)), "{apple:?}");
+}

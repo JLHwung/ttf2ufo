@@ -339,7 +339,10 @@ def write_test_fonts():
       doesn't unparse and extractor takes no anchors from;
     - Cursive.ttf: two cursive lookups, which extractor takes no anchors
       from;
-    - OpticalSize.ttf: an OS/2 version 5 optical size range.
+    - OpticalSize.ttf: an OS/2 version 5 optical size range;
+    - KernClasses.ttf, KernClassesApple.ttf: class-based 'kern' subtables
+      (OpenType format 2, Apple format 3) and a format 1 one, which extractor
+      fails on.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -659,6 +662,48 @@ def write_test_fonts():
     font["OS/2"].usLowerOpticalPointSize = 6
     font["OS/2"].usUpperOpticalPointSize = 12
     font.save(deviations / "OpticalSize.ttf")
+
+    import struct
+
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_unkown
+
+    def raw_subtable(fmt, header, body):
+        st = KernTable_format_unkown(fmt)
+        st.data = header(len(body)) + body
+        return st
+
+    names = [".notdef", "A", "B", "C", "D"]
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    pairs = KernTable_format_0()
+    pairs.coverage, pairs.kernTable = 0x01, {("A", "C"): -5}
+    # format 2: left classes A, B and C (C's offset is before the array, so
+    # it has none), right classes C and D; 2 x 2 values
+    left = struct.pack(">HH3H", 1, 3, 32, 36, 0)
+    right = struct.pack(">HH2H", 3, 2, 0, 2)
+    array = struct.pack(">4h", -10, 0, -20, -30)
+    body = struct.pack(">4H", 4, 14, 24, 32) + left + right + array
+    ot_header = lambda n: struct.pack(">HHBB", 0, n + 6, 2, 0x01)
+    font["kern"].kernTables = [
+        pairs,
+        raw_subtable(2, ot_header, body),
+        raw_subtable(1, lambda n: struct.pack(">HHBB", 0, n + 6, 1, 0x01), b"\0" * 4),
+    ]
+    font.save(deviations / "KernClasses.ttf")
+
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 1.0
+    # format 3: classes 1 (A, B) on the left, 1 (C, D) on the right
+    body = struct.pack(">HBBBB", 5, 3, 2, 2, 0) + struct.pack(">3h", 0, -15, 25)
+    body += bytes([0, 1, 1, 0, 0]) + bytes([0, 0, 0, 1, 1]) + bytes([0, 0, 1, 2])
+    apple_header = lambda fmt: lambda n: struct.pack(">LBBH", n + 8, 0, fmt, 0)
+    font["kern"].kernTables = [
+        raw_subtable(3, apple_header(3), body),
+        raw_subtable(1, apple_header(1), b"\0" * 4),
+    ]
+    font.save(deviations / "KernClassesApple.ttf")
 
 
 def main():

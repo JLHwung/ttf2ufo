@@ -517,6 +517,108 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
     Ok((nested(&st, pairs)?, groups))
 }
 
+/// Add a 'kern' subtable's pairs to `pairs`. kerning.plist holds horizontal
+/// kerning only. extractor merges every subtable, a later value replacing an
+/// earlier one; OpenType adds them unless the subtable has the override bit.
+fn merge_kern_subtable(pairs: &mut Pairs, table: Pairs, apple: bool, coverage: u64) {
+    let (usable, overrides) = if apple {
+        // not vertical, cross-stream or variation
+        (coverage & 0xE0 == 0, false)
+    } else {
+        // horizontal, not minimum or cross-stream; bit 3 is "override"
+        (coverage & 0x07 == 0x01, coverage & 0x08 != 0)
+    };
+    if !usable {
+        eprintln!("  Skipping a 'kern' subtable with coverage {coverage:#04x}");
+        return;
+    }
+    for (pair, value) in table {
+        match pairs.get_mut(&pair) {
+            Some(total) if !overrides => *total += value,
+            _ => {
+                pairs.insert(pair, value);
+            }
+        }
+    }
+}
+
+/// A big-endian unsigned integer of `n` bytes at `at`.
+fn kern_be(d: &[u8], at: usize, n: usize) -> Result<usize, Error> {
+    let bytes = d.get(at..at + n).ok_or("bad 'kern' subtable")?;
+    Ok(bytes.iter().fold(0usize, |v, b| v << 8 | *b as usize))
+}
+
+/// The nonzero pairs of a class-based 'kern' subtable (format 2, OpenType
+/// and Apple), whose `header` bytes come before the format's fields. The
+/// class tables hold byte offsets from the subtable's start: a left glyph's
+/// row in the kerning array, a right glyph's column. A glyph outside a class
+/// table, or whose left offset is before the array, isn't kerned.
+fn kern_format_2(sub: &[u8], header: usize, syms: &mut Syms) -> Result<Pairs, Error> {
+    let (left, right, array) = (
+        kern_be(sub, header + 2, 2)?,
+        kern_be(sub, header + 4, 2)?,
+        kern_be(sub, header + 6, 2)?,
+    );
+    let classes = |at: usize| -> Result<Vec<(usize, usize)>, Error> {
+        let first = kern_be(sub, at, 2)?;
+        (0..kern_be(sub, at + 2, 2)?)
+            .map(|i| Ok((first + i, kern_be(sub, at + 4 + 2 * i, 2)?)))
+            .collect()
+    };
+    let (left, right) = (classes(left)?, classes(right)?);
+    let mut pairs = Pairs::default();
+    for &(l, row) in left.iter().filter(|(_, row)| *row >= array) {
+        for &(r, column) in &right {
+            let value = kern_be(sub, row + column, 2)? as u16 as i16 as i64;
+            if value != 0 {
+                let mut side = |g: usize| Side::Glyph(syms.glyph(g as u32));
+                pairs.insert((side(l), side(r)), value);
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// The nonzero pairs of a compact class-based 'kern' subtable (Apple's
+/// format 3): a left and a right class per glyph, and per pair of classes
+/// an index into the kerning values.
+fn kern_format_3(sub: &[u8], header: usize, syms: &mut Syms) -> Result<Pairs, Error> {
+    let glyphs = kern_be(sub, header, 2)?;
+    let (values, left_classes, right_classes) = (
+        kern_be(sub, header + 2, 1)?,
+        kern_be(sub, header + 3, 1)?,
+        kern_be(sub, header + 4, 1)?,
+    );
+    let values_at = header + 6;
+    let left_at = values_at + 2 * values;
+    let right_at = left_at + glyphs;
+    let index_at = right_at + glyphs;
+    let class = |at: usize, g: usize, count: usize| -> Result<usize, Error> {
+        let c = kern_be(sub, at + g, 1)?;
+        if c >= count {
+            return Err("'kern' class out of range".into());
+        }
+        Ok(c)
+    };
+    let mut pairs = Pairs::default();
+    for l in 0..glyphs {
+        let lc = class(left_at, l, left_classes)?;
+        for r in 0..glyphs {
+            let rc = class(right_at, r, right_classes)?;
+            let index = kern_be(sub, index_at + lc * right_classes + rc, 1)?;
+            if index >= values {
+                return Err("'kern' value index out of range".into());
+            }
+            let value = kern_be(sub, values_at + 2 * index, 2)? as u16 as i16 as i64;
+            if value != 0 {
+                let mut side = |g: usize| Side::Glyph(syms.glyph(g as u32));
+                pairs.insert((side(l), side(r)), value);
+            }
+        }
+    }
+    Ok(pairs)
+}
+
 /// `_extractOpenTypeKerningFromKern`, over fontTools' `kern` decompile: the
 /// OpenType (version 0) and Apple (version 1.0) layouts. Every subtable must
 /// be format 0: other formats have no `version`, so extractor fails on them.
@@ -548,21 +650,32 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
                 (length, format)
             }
         };
-        if format != 0 {
-            return Err(format!("'kern' subtable format {format} has no version").into());
-        }
         length = length.min(data.len());
         let sub = &data[..length];
+        if format != 0 {
+            // fontTools keeps other formats as bytes, whose header is read
+            // by the table version; extractor fails on them
+            data = &data[length..];
+            let header = if apple_header { 8 } else { 6 };
+            let table = match format {
+                2 => kern_format_2(sub, header, syms),
+                3 => kern_format_3(sub, header, syms),
+                _ => {
+                    eprintln!("  Skipping a 'kern' subtable of format {format}");
+                    continue;
+                }
+            };
+            let (Ok(coverage), Ok(table)) = (be(sub, if apple_header { 4 } else { 5 }, 1), table)
+            else {
+                eprintln!("  Skipping a malformed 'kern' subtable of format {format}");
+                continue;
+            };
+            merge_kern_subtable(&mut pairs, table, apple_header, coverage);
+            continue;
+        }
         // fontTools keeps one byte of the coverage field: the high byte of an
         // Apple subtable's, the low byte of an OpenType one's
         let coverage = be(sub, if apple { 4 } else { 5 }, 1)?;
-        let (usable, overrides) = if apple {
-            // not vertical, cross-stream or variation
-            (coverage & 0xE0 == 0, false)
-        } else {
-            // horizontal, not minimum or cross-stream; bit 3 is "override"
-            (coverage & 0x07 == 0x01, coverage & 0x08 != 0)
-        };
         let body = if apple {
             &sub[8.min(sub.len())..]
         } else {
@@ -588,21 +701,7 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
             );
         }
         data = &data[length..];
-        // kerning.plist holds horizontal kerning only. extractor merges every
-        // subtable, a later value replacing an earlier one; OpenType adds
-        // them unless the subtable has the override bit.
-        if !usable {
-            eprintln!("  Skipping a 'kern' subtable with coverage {coverage:#04x}");
-            continue;
-        }
-        for (pair, value) in table {
-            match pairs.get_mut(&pair) {
-                Some(total) if !overrides => *total += value,
-                _ => {
-                    pairs.insert(pair, value);
-                }
-            }
-        }
+        merge_kern_subtable(&mut pairs, table, apple, coverage);
     }
     Ok(pairs)
 }
