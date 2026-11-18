@@ -552,6 +552,16 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
         }
         length = length.min(data.len());
         let sub = &data[..length];
+        // fontTools keeps one byte of the coverage field: the high byte of an
+        // Apple subtable's, the low byte of an OpenType one's
+        let coverage = be(sub, if apple { 4 } else { 5 }, 1)?;
+        let (usable, overrides) = if apple {
+            // not vertical, cross-stream or variation
+            (coverage & 0xE0 == 0, false)
+        } else {
+            // horizontal, not minimum or cross-stream; bit 3 is "override"
+            (coverage & 0x07 == 0x01, coverage & 0x08 != 0)
+        };
         let body = if apple {
             &sub[8.min(sub.len())..]
         } else {
@@ -563,10 +573,12 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
             &sub[6.min(sub.len())..]
         };
         let n = be(body, 0, 2)? as usize;
+        // fontTools' kernTable: the last value of a pair in the subtable
+        let mut table = Pairs::default();
         for i in 0..n {
             let p = 8 + 6 * i;
             let value = be(body, p + 4, 2)? as u16 as i16 as i64;
-            pairs.insert(
+            table.insert(
                 (
                     Side::Glyph(syms.glyph(be(body, p, 2)? as u32)),
                     Side::Glyph(syms.glyph(be(body, p + 2, 2)? as u32)),
@@ -575,6 +587,21 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
             );
         }
         data = &data[length..];
+        // kerning.plist holds horizontal kerning only. extractor merges every
+        // subtable, a later value replacing an earlier one; OpenType adds
+        // them unless the subtable has the override bit.
+        if !usable {
+            eprintln!("  Skipping a 'kern' subtable with coverage {coverage:#04x}");
+            continue;
+        }
+        for (pair, value) in table {
+            match pairs.get_mut(&pair) {
+                Some(total) if !overrides => *total += value,
+                _ => {
+                    pairs.insert(pair, value);
+                }
+            }
+        }
     }
     Ok(pairs)
 }

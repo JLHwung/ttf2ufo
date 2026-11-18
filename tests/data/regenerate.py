@@ -326,7 +326,9 @@ def write_test_fonts():
     - Meta.ttf: a 'meta' table, which extractor leaves out;
     - OverlapFlags.ttf: OVERLAP_SIMPLE, which extractor doesn't read, and
       OVERLAP_COMPOUND on the first of two components, where extractor
-      takes the last component's flag.
+      takes the last component's flag;
+    - KernCoverage.ttf: 'kern' subtables that add up, override, or aren't
+      horizontal, which extractor all merges, the last value winning.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -479,6 +481,26 @@ def write_test_fonts():
     glyf["both"] = pen.glyph()
     glyf["both"].components[0].flags |= OVERLAP_COMPOUND
     font.save(deviations / "OverlapFlags.ttf")
+
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+
+    names = [".notdef", "A", "B", "C"]
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    font["kern"].kernTables = []
+    for coverage, pairs in [
+        (0x01, {("A", "B"): -50}),  # horizontal
+        (0x01, {("A", "B"): -10, ("A", "C"): -20}),  # added
+        (0x05, {("B", "C"): 30}),  # cross-stream
+        (0x03, {("B", "C"): 40}),  # minimum
+        (0x00, {("B", "A"): 99}),  # vertical
+        (0x09, {("A", "C"): -5}),  # overrides
+    ]:
+        st = KernTable_format_0()
+        st.coverage, st.kernTable = coverage, pairs
+        font["kern"].kernTables.append(st)
+    font.save(deviations / "KernCoverage.ttf")
 
 
 def main():

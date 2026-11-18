@@ -112,6 +112,12 @@ of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractuf
     `OVERLAP_SIMPLE`, which extractufo doesn't read, and for a composite
     glyph with `OVERLAP_COMPOUND` on any component, where extractufo takes
     the last component's flag.
+- Some data is kept, or kept right, where extractufo drops or misreads it:
+  - `kerning.plist` takes only horizontal `kern` subtables (not vertical,
+    cross-stream, minimum or variation ones), and adds up a pair's values
+    across subtables unless one has the override bit, as OpenType does;
+    extractufo merges every subtable, a later value replacing an earlier
+    one.
 
 ## Not supported
 

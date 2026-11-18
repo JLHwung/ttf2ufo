@@ -1,7 +1,7 @@
 //! Where ttf2ufo deliberately differs from extractufo 0.8.1, which fails or
 //! drops data on these fonts. tests/data/regenerate.py builds them.
 
-use ttf2ufo::plist::Value;
+use ttf2ufo::plist::{Dict, Value};
 use ttf2ufo::ufo::{Anchor, Ufo};
 
 fn extract(name: &str) -> Ufo {
@@ -167,4 +167,20 @@ fn overlap_flags() {
     assert_eq!(overlap("square"), Some(Value::Bool(true)));
     assert_eq!(overlap("plain"), None);
     assert_eq!(overlap("both"), Some(Value::Bool(true)));
+}
+
+/// extractor merges every 'kern' subtable, the last value of a pair
+/// winning; only horizontal subtables are kerning, and their values add up
+/// unless a subtable overrides.
+#[test]
+fn kern_coverage() {
+    let ufo = extract("KernCoverage");
+    let a: Dict = [
+        ("B".to_string(), Value::Int(-60)),
+        ("C".to_string(), Value::Int(-5)),
+    ]
+    .into_iter()
+    .collect();
+    let expected: Dict = [("A".to_string(), Value::Dict(a))].into_iter().collect();
+    assert_eq!(ufo.kerning, expected);
 }

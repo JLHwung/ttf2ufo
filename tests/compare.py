@@ -146,6 +146,26 @@ FIXES += [
         "                self.ff.glyphclasses[key] = classNames[val]\n",
     ),
 ]
+# data that extractor writes nowhere, or wrongly, written to kerning.plist
+# and features.fea (ttf2ufo makes the same fixes)
+FIXES += [
+    (  # 'kern': horizontal subtables only, added up unless they override
+        "extractor/formats/opentype.py",
+        "        kerning.update(subtable.kernTable)\n",
+        "        if subtable.apple:\n"
+        "            usable, override = not subtable.coverage & 0xE0, False\n"
+        "        else:\n"
+        "            usable = subtable.coverage & 0x07 == 0x01\n"
+        "            override = subtable.coverage & 0x08\n"
+        "        if not usable:\n"
+        "            continue\n"
+        "        for pair, value in subtable.kernTable.items():\n"
+        "            if override or pair not in kerning:\n"
+        "                kerning[pair] = value\n"
+        "            else:\n"
+        "                kerning[pair] += value\n",
+    ),
+]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [
     (  # "languagesystem DFLT dflt" must come first
