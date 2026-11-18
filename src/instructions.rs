@@ -229,6 +229,8 @@ pub fn font_lib(font: &FontRef) -> Result<Dict, Error> {
     for (key, value) in [
         ("maxFunctionDefs", maxp.max_function_defs()),
         ("maxInstructionDefs", maxp.max_instruction_defs()),
+        // in the UFO 3 spec, but not extracted by extractor
+        ("maxSizeOfInstructions", maxp.max_size_of_instructions()),
         ("maxStackElements", maxp.max_stack_elements()),
         ("maxStorage", maxp.max_storage()),
         ("maxTwilightPoints", maxp.max_twilight_points()),

@@ -89,6 +89,12 @@ FIXES += [
         "    # XXX info.openTypeOS2FamilyClass\n",
         "    info.openTypeOS2FamilyClass = [os2.sFamilyClass >> 8, os2.sFamilyClass & 0xFF]\n",
     ),
+    (  # maxSizeOfInstructions, one of the spec's maxp keys
+        "extractor/formats/opentype.py",
+        '            "maxInstructionDefs": maxp.maxInstructionDefs,\n',
+        '            "maxInstructionDefs": maxp.maxInstructionDefs,\n'
+        '            "maxSizeOfInstructions": maxp.maxSizeOfInstructions,\n',
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [

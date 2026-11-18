@@ -1382,6 +1382,8 @@ ENDF[ ]	/* EndFunctionDefinition */
       <integer>10</integer>
       <key>maxInstructionDefs</key>
       <integer>0</integer>
+      <key>maxSizeOfInstructions</key>
+      <integer>342</integer>
       <key>maxStackElements</key>
       <integer>512</integer>
       <key>maxStorage</key>

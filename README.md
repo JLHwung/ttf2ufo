@@ -95,6 +95,8 @@ Everything `extractufo` writes for a TrueType font:
   - `openTypeNameSampleText` is name ID 19; extractufo reads ID 20, the
     PostScript CID findfont name.
   - `openTypeOS2FamilyClass` is extracted from `sFamilyClass`.
+  - `public.truetype.instructions` has `maxSizeOfInstructions` with the
+    other `maxp` limits.
 
 ## Not supported
 
