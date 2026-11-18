@@ -165,6 +165,13 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # no OS/2 fields for a font without an OS/2 table
+        "extractor/formats/opentype.py",
+        '    os2 = source["OS/2"]\n',
+        '    if "OS/2" not in source:\n'
+        "        return\n"
+        '    os2 = source["OS/2"]\n',
+    ),
     (  # a weight class outside 1-1000, which ufoLib2 refuses, left out
         "extractor/formats/opentype.py",
         '    copyAttr(os2, "usWeightClass", info, "openTypeOS2WeightClass")\n',

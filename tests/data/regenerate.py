@@ -343,7 +343,8 @@ def write_test_fonts():
     - KernClasses.ttf, KernClassesApple.ttf: class-based 'kern' subtables
       (OpenType format 2, Apple format 3) and a format 1 one, which extractor
       fails on;
-    - WeightClass0.ttf: an OS/2 usWeightClass of 0, which extractor fails on.
+    - WeightClass0.ttf: an OS/2 usWeightClass of 0, which extractor fails on;
+    - NoOS2.ttf: no OS/2 table, which extractor fails on.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -709,6 +710,10 @@ def write_test_fonts():
     font = _small_font([".notdef"], {})
     font["OS/2"].usWeightClass = 0
     font.save(deviations / "WeightClass0.ttf")
+
+    font = _small_font([".notdef"], {})
+    del font["OS/2"]
+    font.save(deviations / "NoOS2.ttf")
 
 
 def main():

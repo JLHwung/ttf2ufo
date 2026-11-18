@@ -365,3 +365,11 @@ fn weight_class_0_is_left_out() {
     let ufo = extract("WeightClass0");
     assert_eq!(ufo.info.get("openTypeOS2WeightClass"), None);
 }
+
+/// extractor fails on a font without an OS/2 table.
+#[test]
+fn no_os2_table() {
+    let ufo = extract("NoOS2");
+    assert_eq!(ufo.info.get("openTypeOS2WeightClass"), None);
+    assert_eq!(ufo.info.get("familyName"), Some(&Value::Str("Test".into())));
+}

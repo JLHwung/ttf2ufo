@@ -445,108 +445,108 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         .collect();
     set(&mut info, "openTypeNameRecords", Value::Array(name_records));
 
-    // OS/2
-    let Ok(os2) = font.os2() else {
-        return Err("fonts without an 'OS/2' table are not supported".into());
-    };
-    let width = os2.us_width_class() as i64;
-    if (1..=9).contains(&width) {
-        set(&mut info, "openTypeOS2WidthClass", width);
-    }
-    // ufoLib accepts any weight class, but ufoLib2 only 1-1000, so extractor
-    // fails on others
-    let weight = os2.us_weight_class();
-    if (1..=1000).contains(&weight) {
-        set(&mut info, "openTypeOS2WeightClass", weight);
-    }
-    // Bits 0, 5 and 6 come from styleMapStyleName. extractor also drops 7-9
-    // (USE_TYPO_METRICS, WWS, OBLIQUE), which UFO 3 and ufoLib allow.
-    let selection: Vec<i64> = bits(os2.fs_selection().bits() as u64, 0)
-        .into_iter()
-        .filter(|b| matches!(b, 1..=4 | 7..=9))
-        .collect();
-    set(&mut info, "openTypeOS2Selection", int_list(&selection));
-    let vendor_bytes = os2.ach_vend_id().to_be_bytes();
-    if !vendor_bytes.is_ascii() {
-        return Err("non-ASCII OS/2 vendor IDs are not supported".into());
-    }
-    let vendor: String = vendor_bytes.iter().map(|&b| b as char).collect();
-    set(
-        &mut info,
-        "openTypeOS2VendorID",
-        vendor.trim_end_matches('\0').to_string(),
-    );
-    let p = os2.panose_10();
-    set(
-        &mut info,
-        "openTypeOS2Panose",
-        int_list(&p.iter().map(|v| *v as i64).collect::<Vec<_>>()),
-    );
-    // class ID (high byte) and subclass ID (low byte), which ufoLib limits to
-    // 0-14 and 0-15; extractor leaves this out
-    let family_class = os2.s_family_class();
-    let (class_id, subclass_id) = ((family_class >> 8) as i64, (family_class & 0xFF) as i64);
-    if (0..=14).contains(&class_id) && (0..=15).contains(&subclass_id) {
+    // OS/2, which some Apple fonts don't have; extractor fails on them
+    if font.table_data(Tag::new(b"OS/2")).is_some() {
+        let os2 = font.os2()?;
+        let width = os2.us_width_class() as i64;
+        if (1..=9).contains(&width) {
+            set(&mut info, "openTypeOS2WidthClass", width);
+        }
+        // ufoLib accepts any weight class, but ufoLib2 only 1-1000, so extractor
+        // fails on others
+        let weight = os2.us_weight_class();
+        if (1..=1000).contains(&weight) {
+            set(&mut info, "openTypeOS2WeightClass", weight);
+        }
+        // Bits 0, 5 and 6 come from styleMapStyleName. extractor also drops 7-9
+        // (USE_TYPO_METRICS, WWS, OBLIQUE), which UFO 3 and ufoLib allow.
+        let selection: Vec<i64> = bits(os2.fs_selection().bits() as u64, 0)
+            .into_iter()
+            .filter(|b| matches!(b, 1..=4 | 7..=9))
+            .collect();
+        set(&mut info, "openTypeOS2Selection", int_list(&selection));
+        let vendor_bytes = os2.ach_vend_id().to_be_bytes();
+        if !vendor_bytes.is_ascii() {
+            return Err("non-ASCII OS/2 vendor IDs are not supported".into());
+        }
+        let vendor: String = vendor_bytes.iter().map(|&b| b as char).collect();
         set(
             &mut info,
-            "openTypeOS2FamilyClass",
-            int_list(&[class_id, subclass_id]),
+            "openTypeOS2VendorID",
+            vendor.trim_end_matches('\0').to_string(),
         );
-    }
-    let ranges = bits(os2.ul_unicode_range_1() as u64, 0)
-        .into_iter()
-        .chain(bits(os2.ul_unicode_range_2() as u64, 32))
-        .chain(bits(os2.ul_unicode_range_3() as u64, 64))
-        .chain(bits(os2.ul_unicode_range_4() as u64, 96))
-        .collect::<Vec<_>>();
-    set(&mut info, "openTypeOS2UnicodeRanges", int_list(&ranges));
-    if let (Some(c1), Some(c2)) = (os2.ul_code_page_range_1(), os2.ul_code_page_range_2()) {
-        let pages = bits(c1 as u64, 0)
+        let p = os2.panose_10();
+        set(
+            &mut info,
+            "openTypeOS2Panose",
+            int_list(&p.iter().map(|v| *v as i64).collect::<Vec<_>>()),
+        );
+        // class ID (high byte) and subclass ID (low byte), which ufoLib limits to
+        // 0-14 and 0-15; extractor leaves this out
+        let family_class = os2.s_family_class();
+        let (class_id, subclass_id) = ((family_class >> 8) as i64, (family_class & 0xFF) as i64);
+        if (0..=14).contains(&class_id) && (0..=15).contains(&subclass_id) {
+            set(
+                &mut info,
+                "openTypeOS2FamilyClass",
+                int_list(&[class_id, subclass_id]),
+            );
+        }
+        let ranges = bits(os2.ul_unicode_range_1() as u64, 0)
             .into_iter()
-            .chain(bits(c2 as u64, 32))
+            .chain(bits(os2.ul_unicode_range_2() as u64, 32))
+            .chain(bits(os2.ul_unicode_range_3() as u64, 64))
+            .chain(bits(os2.ul_unicode_range_4() as u64, 96))
             .collect::<Vec<_>>();
-        set(&mut info, "openTypeOS2CodePageRanges", int_list(&pages));
-    }
-    if let Some(v) = os2.sx_height() {
-        set(&mut info, "xHeight", v);
-    }
-    if let Some(v) = os2.s_cap_height() {
-        set(&mut info, "capHeight", v);
-    }
-    for (key, v) in [
-        ("ascender", os2.s_typo_ascender()),
-        ("descender", os2.s_typo_descender()),
-        ("openTypeOS2TypoAscender", os2.s_typo_ascender()),
-        ("openTypeOS2TypoDescender", os2.s_typo_descender()),
-        ("openTypeOS2TypoLineGap", os2.s_typo_line_gap()),
-    ] {
-        set(&mut info, key, v);
-    }
-    set(&mut info, "openTypeOS2WinAscent", os2.us_win_ascent());
-    set(&mut info, "openTypeOS2WinDescent", os2.us_win_descent());
-    let fs_type = bits(os2.fs_type() as u64, 0);
-    if fs_type.iter().all(|b| matches!(b, 0 | 1 | 2 | 3 | 8 | 9)) {
-        set(&mut info, "openTypeOS2Type", int_list(&fs_type));
-    }
-    for (key, v) in [
-        ("openTypeOS2SubscriptXSize", os2.y_subscript_x_size()),
-        ("openTypeOS2SubscriptYSize", os2.y_subscript_y_size()),
-        ("openTypeOS2SubscriptXOffset", os2.y_subscript_x_offset()),
-        ("openTypeOS2SubscriptYOffset", os2.y_subscript_y_offset()),
-        ("openTypeOS2SuperscriptXSize", os2.y_superscript_x_size()),
-        ("openTypeOS2SuperscriptYSize", os2.y_superscript_y_size()),
-        (
-            "openTypeOS2SuperscriptXOffset",
-            os2.y_superscript_x_offset(),
-        ),
-        (
-            "openTypeOS2SuperscriptYOffset",
-            os2.y_superscript_y_offset(),
-        ),
-        ("openTypeOS2StrikeoutSize", os2.y_strikeout_size()),
-        ("openTypeOS2StrikeoutPosition", os2.y_strikeout_position()),
-    ] {
-        set(&mut info, key, v);
+        set(&mut info, "openTypeOS2UnicodeRanges", int_list(&ranges));
+        if let (Some(c1), Some(c2)) = (os2.ul_code_page_range_1(), os2.ul_code_page_range_2()) {
+            let pages = bits(c1 as u64, 0)
+                .into_iter()
+                .chain(bits(c2 as u64, 32))
+                .collect::<Vec<_>>();
+            set(&mut info, "openTypeOS2CodePageRanges", int_list(&pages));
+        }
+        if let Some(v) = os2.sx_height() {
+            set(&mut info, "xHeight", v);
+        }
+        if let Some(v) = os2.s_cap_height() {
+            set(&mut info, "capHeight", v);
+        }
+        for (key, v) in [
+            ("ascender", os2.s_typo_ascender()),
+            ("descender", os2.s_typo_descender()),
+            ("openTypeOS2TypoAscender", os2.s_typo_ascender()),
+            ("openTypeOS2TypoDescender", os2.s_typo_descender()),
+            ("openTypeOS2TypoLineGap", os2.s_typo_line_gap()),
+        ] {
+            set(&mut info, key, v);
+        }
+        set(&mut info, "openTypeOS2WinAscent", os2.us_win_ascent());
+        set(&mut info, "openTypeOS2WinDescent", os2.us_win_descent());
+        let fs_type = bits(os2.fs_type() as u64, 0);
+        if fs_type.iter().all(|b| matches!(b, 0 | 1 | 2 | 3 | 8 | 9)) {
+            set(&mut info, "openTypeOS2Type", int_list(&fs_type));
+        }
+        for (key, v) in [
+            ("openTypeOS2SubscriptXSize", os2.y_subscript_x_size()),
+            ("openTypeOS2SubscriptYSize", os2.y_subscript_y_size()),
+            ("openTypeOS2SubscriptXOffset", os2.y_subscript_x_offset()),
+            ("openTypeOS2SubscriptYOffset", os2.y_subscript_y_offset()),
+            ("openTypeOS2SuperscriptXSize", os2.y_superscript_x_size()),
+            ("openTypeOS2SuperscriptYSize", os2.y_superscript_y_size()),
+            (
+                "openTypeOS2SuperscriptXOffset",
+                os2.y_superscript_x_offset(),
+            ),
+            (
+                "openTypeOS2SuperscriptYOffset",
+                os2.y_superscript_y_offset(),
+            ),
+            ("openTypeOS2StrikeoutSize", os2.y_strikeout_size()),
+            ("openTypeOS2StrikeoutPosition", os2.y_strikeout_position()),
+        ] {
+            set(&mut info, key, v);
+        }
     }
 
     // hhea, vhea
