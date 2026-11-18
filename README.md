@@ -76,6 +76,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   extractufo fails.
 - A font without an OS/2 table, as some Apple fonts are, is extracted
   without the OS/2 values; extractufo fails.
+- A GPOS table with a null ScriptList or FeatureList has no kerning or
+  anchors (and a `kern` table is used); extractufo fails.
 - `features.fea` is the same for every run. fontFeatures iterates Python
   sets of glyph names, so extractufo's order of `pos cursive` rules, and of
   the glyphs of class 0 in contextual format 2 rules, changes with

@@ -165,6 +165,26 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # a GPOS with a null ScriptList or FeatureList has no kerning or anchors
+        "extractor/formats/opentype.py",
+        "    scripts = []\n    for scriptRecord in gpos.ScriptList.ScriptRecord:\n",
+        "    scripts = []\n"
+        "    for scriptRecord in (gpos.ScriptList.ScriptRecord if gpos.ScriptList else []):\n",
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "        for index, featureRecord in enumerate(gpos.FeatureList.FeatureRecord)\n",
+        "        for index, featureRecord in enumerate(\n"
+        "            gpos.FeatureList.FeatureRecord if gpos.FeatureList else []\n"
+        "        )\n",
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "    scriptDesiredFeatureIndexes = {}\n"
+        "    for scriptRecord in gpos.ScriptList.ScriptRecord:\n",
+        "    scriptDesiredFeatureIndexes = {}\n"
+        "    for scriptRecord in (gpos.ScriptList.ScriptRecord if gpos.ScriptList else []):\n",
+    ),
     (  # no OS/2 fields for a font without an OS/2 table
         "extractor/formats/opentype.py",
         '    os2 = source["OS/2"]\n',

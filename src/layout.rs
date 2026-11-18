@@ -55,8 +55,12 @@ struct Kerning<'a> {
     ids: Vec<ClassId>,
 }
 
-/// `_makeScriptOrder`: script tags, sorted.
+/// `_makeScriptOrder`: script tags, sorted. A null ScriptList, which extractor
+/// fails on, has none.
 fn script_order(gpos: &Gpos) -> Result<Vec<String>, Error> {
+    if gpos.script_list_offset().is_null() {
+        return Ok(Vec::new());
+    }
     let mut scripts: Vec<String> = gpos
         .script_list()?
         .script_records()
@@ -67,8 +71,13 @@ fn script_order(gpos: &Gpos) -> Result<Vec<String>, Error> {
     Ok(scripts)
 }
 
-/// `_gatherLookupIndexes`: script -> lookup indexes of the given features.
+/// `_gatherLookupIndexes`: script -> lookup indexes of the given features. A
+/// null ScriptList or FeatureList, which extractor fails on, has none.
 fn gather_lookup_indexes(gpos: &Gpos, tags: &[&str]) -> Result<HashMap<String, Vec<usize>>, Error> {
+    if gpos.script_list_offset().is_null() || gpos.feature_list_offset().is_null() {
+        let scripts = script_order(gpos)?;
+        return Ok(scripts.into_iter().map(|s| (s, Vec::new())).collect());
+    }
     let feature_list = gpos.feature_list()?;
     let records = feature_list.feature_records();
     let desired: Vec<usize> = records

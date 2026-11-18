@@ -373,3 +373,11 @@ fn no_os2_table() {
     assert_eq!(ufo.info.get("openTypeOS2WeightClass"), None);
     assert_eq!(ufo.info.get("familyName"), Some(&Value::Str("Test".into())));
 }
+
+/// extractor fails on a GPOS table with a null FeatureList; it has no
+/// kerning, so the 'kern' table's is used.
+#[test]
+fn null_feature_list() {
+    let ufo = extract("NullFeatureList");
+    assert_eq!(kerning(&ufo), [("A".into(), "B".into(), -20)]);
+}

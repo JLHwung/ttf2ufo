@@ -174,10 +174,16 @@ pub(crate) fn lig_carets(font: &FontRef, syms: &mut Syms) -> Result<Vec<(G, LigC
 pub(crate) fn feature_params(font: &FontRef) -> Result<IndexMap<String, FeatureParams>, Error> {
     let mut lists = Vec::new();
     if font.table_data(Tag::new(b"GSUB")).is_some() {
-        lists.push(font.gsub()?.feature_list()?);
+        let gsub = font.gsub()?;
+        if !gsub.feature_list_offset().is_null() {
+            lists.push(gsub.feature_list()?);
+        }
     }
     if font.table_data(Tag::new(b"GPOS")).is_some() {
-        lists.push(font.gpos()?.feature_list()?);
+        let gpos = font.gpos()?;
+        if !gpos.feature_list_offset().is_null() {
+            lists.push(gpos.feature_list()?);
+        }
     }
     let mut out = IndexMap::new();
     for list in lists {

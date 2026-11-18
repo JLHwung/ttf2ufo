@@ -344,7 +344,10 @@ def write_test_fonts():
       (OpenType format 2, Apple format 3) and a format 1 one, which extractor
       fails on;
     - WeightClass0.ttf: an OS/2 usWeightClass of 0, which extractor fails on;
-    - NoOS2.ttf: no OS/2 table, which extractor fails on.
+    - NoOS2.ttf: no OS/2 table, which extractor fails on;
+    - NullFeatureList.ttf: a GPOS with a null FeatureList and LookupList and
+      a GSUB with a null ScriptList, which extractor fails on, and a 'kern'
+      table.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -714,6 +717,23 @@ def write_test_fonts():
     font = _small_font([".notdef"], {})
     del font["OS/2"]
     font.save(deviations / "NoOS2.ttf")
+
+    names = [".notdef", "A", "B"]
+    font = _small_font(names, {}, '''
+        feature kern { pos A B -10; } kern;
+        feature liga { sub A B by A; } liga;
+        ''')
+    gpos = font["GPOS"].table
+    gpos.FeatureList = gpos.LookupList = None
+    for record in gpos.ScriptList.ScriptRecord:
+        record.Script.DefaultLangSys.FeatureIndex = []
+    font["GSUB"].table.ScriptList = None
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    pairs = KernTable_format_0()
+    pairs.coverage, pairs.kernTable = 0x01, {("A", "B"): -20}
+    font["kern"].kernTables = [pairs]
+    font.save(deviations / "NullFeatureList.ttf")
 
 
 def main():
