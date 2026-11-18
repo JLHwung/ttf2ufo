@@ -39,7 +39,7 @@ pub fn check_xml_value(value: &Value) -> Result<(), Error> {
         Value::Str(s) => check_xml_str(s),
         Value::Array(items) => items.iter().try_for_each(check_xml_value),
         Value::Dict(d) => check_xml_dict(d),
-        Value::Bool(_) | Value::Int(_) | Value::Real(_) => Ok(()),
+        Value::Bool(_) | Value::Int(_) | Value::Real(_) | Value::Data(_) => Ok(()),
     }
 }
 
@@ -70,6 +70,8 @@ pub enum Value {
     Array(Vec<Value>),
     /// `<dict>`, with keys sorted.
     Dict(Dict),
+    /// `<data>`, base64-encoded.
+    Data(Vec<u8>),
 }
 
 impl From<bool> for Value {
@@ -239,6 +241,26 @@ pub fn write_value(out: &mut String, value: &Value, indent: usize) {
     write_value_to(out, value, indent);
 }
 
+/// Standard base64 with padding, as Python's `base64.b64encode`.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// Append a dict as plist XML at `indent` levels.
 pub fn write_dict(out: &mut String, dict: &Dict, indent: usize) {
     write_dict_to(out, dict, indent);
@@ -281,6 +303,21 @@ pub(crate) fn write_value_to(out: &mut impl Sink, value: &Value, indent: usize) 
         }
         Value::Array(_) => out.text("<array/>\n"),
         Value::Dict(_) => unreachable!("written above"),
+        Value::Data(bytes) if bytes.is_empty() => out.text("<data></data>\n"),
+        Value::Data(bytes) => {
+            // plistlib's _encode_base64: lines of at most 76 characters
+            // counting the newline and indentation, which is the element's
+            out.text("<data>\n");
+            let width = 76usize.saturating_sub(1 + 2 * indent).max(16);
+            for line in base64(bytes).as_bytes().chunks(width) {
+                pad(out, indent);
+                // base64 is ASCII
+                out.text(std::str::from_utf8(line).unwrap());
+                out.text("\n");
+            }
+            pad(out, indent);
+            out.text("</data>\n");
+        }
     }
 }
 
@@ -374,5 +411,26 @@ mod scan_tests {
             assert_eq!(escape_text(&s), reference(&s), "{s:?}");
         }
         assert_eq!(escape_attr("a\"b\n\t"), "a&quot;b&#10;&#9;");
+    }
+
+    #[test]
+    fn data_as_plistlib_writes_it() {
+        // fontTools.misc.plistlib, through ufoLib2's lib.plist
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc\xff"), "YWJj/w==");
+        let mut s = String::new();
+        write_value(&mut s, &Value::Data(vec![b'x'; 100]), 3);
+        assert_eq!(
+            s,
+            "      <data>\n      \
+             eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4e\n      \
+             Hh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==\n      \
+             </data>\n"
+        );
+        let mut s = String::new();
+        write_value(&mut s, &Value::Data(Vec::new()), 3);
+        assert_eq!(s, "      <data></data>\n");
     }
 }

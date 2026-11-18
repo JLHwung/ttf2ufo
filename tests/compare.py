@@ -106,6 +106,21 @@ FIXES += [
         "        if categories:\n"
         "            lib[\"public.openTypeCategories\"] = categories\n",
     ),
+    (  # the 'meta' table as public.openTypeMeta
+        "extractor/formats/opentype.py",
+        "            lib[\"public.openTypeCategories\"] = categories\n",
+        "            lib[\"public.openTypeCategories\"] = categories\n"
+        "    try:\n"
+        "        meta = {}\n"
+        "        for tag, value in source[\"meta\"].data.items() if \"meta\" in source else []:\n"
+        "            if tag in (\"dlng\", \"slng\"):\n"
+        "                value = [t.strip() for t in value.split(\",\") if t.strip()]\n"
+        "            meta[tag] = value\n"
+        "        if meta:\n"
+        "            lib[\"public.openTypeMeta\"] = meta\n"
+        "    except Exception as e:\n"
+        "        print(f\"  Skipping the 'meta' table: {e}\")\n",
+    ),
     (  # ...and in features.fea, which otherwise gets empty glyph classes
         "extractor/formats/opentype.py",
         "        return unparse(source).asFea()\n",

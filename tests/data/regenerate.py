@@ -322,7 +322,8 @@ def write_test_fonts():
       takes for the sample text;
     - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out;
     - GdefCategories.ttf: GDEF glyph classes 1-5, which extractor leaves
-      out (class 5 has no category).
+      out (class 5 has no category);
+    - Meta.ttf: a 'meta' table, which extractor leaves out.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -440,6 +441,19 @@ def write_test_fonts():
     # "x" has no category, and FEA can't write "semi;colon"
     font["GDEF"].table.GlyphClassDef.classDefs.update({"x": 5, "semi;colon": 1})
     font.save(deviations / "GdefCategories.ttf")
+
+    from fontTools.ttLib import newTable
+
+    font = _small_font([".notdef"], {})
+    font["meta"] = newTable("meta")
+    font["meta"].data = {
+        "dlng": "Latn, Cyrl ,Hans",
+        "slng": "Latn,,Grek",
+        "appl": bytes(range(100)),
+        "bild": b"",
+        "priv": b"private",
+    }
+    font.save(deviations / "Meta.ttf")
 
 
 def main():

@@ -174,6 +174,50 @@ fn version_string(x: f64) -> String {
     format!("{rounded:.3}")
 }
 
+/// `public.openTypeMeta` from a `meta` table as fontTools decompiles it:
+/// `dlng` and `slng` are UTF-8 lists of ScriptLangTags, separated by commas
+/// and optional whitespace, which become arrays of strings; other tags are
+/// data. Like Python slicing, a data map reaching past the table's end is
+/// cut short; a later map with the same tag replaces an earlier one.
+fn open_type_meta(d: &[u8]) -> Result<Dict, Error> {
+    let u32_at = |at: usize| -> Result<usize, Error> {
+        let bytes = d.get(at..at + 4).ok_or("table too short")?;
+        Ok(u32::from_be_bytes(bytes.try_into()?) as usize)
+    };
+    let version = u32_at(0)?;
+    if version != 1 {
+        return Err(format!("unsupported 'meta' version {version}").into());
+    }
+    let mut meta = Dict::new();
+    for i in 0..u32_at(12)? {
+        let at = 16 + 12 * i;
+        let tag = d.get(at..at + 4).ok_or("table too short")?;
+        if !tag.is_ascii() {
+            return Err("non-ASCII tag".into());
+        }
+        let tag: String = tag.iter().map(|&b| b as char).collect();
+        let (offset, length) = (u32_at(at + 4)?, u32_at(at + 8)?);
+        let start = offset.min(d.len());
+        let bytes = &d[start..(offset + length).clamp(start, d.len())];
+        let value = if tag == "dlng" || tag == "slng" {
+            let text = std::str::from_utf8(bytes).map_err(|_| format!("{tag} is not UTF-8"))?;
+            // Python's str.strip(): Unicode whitespace and U+001C-U+001F
+            let space = |c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c);
+            let tags: Vec<Value> = text
+                .split(',')
+                .map(|t| t.trim_matches(space))
+                .filter(|t| !t.is_empty())
+                .map(Value::from)
+                .collect();
+            Value::Array(tags)
+        } else {
+            Value::Data(bytes.to_vec())
+        };
+        meta.insert(tag, value);
+    }
+    Ok(meta)
+}
+
 /// (fontinfo.plist, lib keys) for the font.
 pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     let mut info = Dict::new();
@@ -527,6 +571,16 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         "public.openTypePostUnderlinePosition".into(),
         post.underline_position().to_i16().into(),
     );
+    // the 'meta' table, which extractor leaves out
+    if let Some(data) = font.table_data(Tag::new(b"meta")) {
+        match open_type_meta(data.as_bytes()) {
+            Ok(meta) if !meta.is_empty() => {
+                lib.insert("public.openTypeMeta".into(), Value::Dict(meta));
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("  Skipping the 'meta' table: {e}"),
+        }
+    }
     if font.table_data(Tag::new(b"CFF ")).is_some() {
         return Err("CFF-flavored fonts are not supported".into());
     }

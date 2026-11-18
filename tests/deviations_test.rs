@@ -133,3 +133,21 @@ fn gdef_glyph_classes() {
         ufo.features
     );
 }
+
+/// extractor leaves out the 'meta' table.
+#[test]
+fn meta_table() {
+    let ufo = extract("Meta");
+    let tags = |tags: &[&str]| Value::Array(tags.iter().map(|t| Value::from(*t)).collect());
+    let meta = [
+        ("appl", Value::Data((0..100).collect())),
+        ("bild", Value::Data(Vec::new())),
+        ("dlng", tags(&["Latn", "Cyrl", "Hans"])),
+        ("priv", Value::Data(b"private".to_vec())),
+        ("slng", tags(&["Latn", "Grek"])),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    assert_eq!(ufo.lib.get("public.openTypeMeta"), Some(&Value::Dict(meta)));
+}

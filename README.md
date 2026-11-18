@@ -104,6 +104,8 @@ Everything `extractufo` writes for a TrueType font:
     classes (it doesn't ask fontFeatures to read GDEF). Compiled from
     extractufo's UFO, a font has no mark glyphs, so lookups that ignore
     marks don't.
+  - The `meta` table is kept in `public.openTypeMeta`: `dlng` and `slng`
+    as arrays of ScriptLangTags, other tags as data.
 
 ## Not supported
 
