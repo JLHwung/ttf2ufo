@@ -165,6 +165,12 @@ FIXES += [
         "            else:\n"
         "                kerning[pair] += value\n",
     ),
+    (  # a weight class outside 1-1000, which ufoLib2 refuses, left out
+        "extractor/formats/opentype.py",
+        '    copyAttr(os2, "usWeightClass", info, "openTypeOS2WeightClass")\n',
+        "    if 1 <= os2.usWeightClass <= 1000:\n"
+        '        copyAttr(os2, "usWeightClass", info, "openTypeOS2WeightClass")\n',
+    ),
     (  # 'kern' formats 2 and 3 (class-based) as pairs; other formats, which
         # extractor fails on, skipped
         "extractor/formats/opentype.py",

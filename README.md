@@ -72,6 +72,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   ([robotools/extractor#80](https://github.com/robotools/extractor/issues/80)).
 - A name record that can't be decoded is skipped; extractufo 0.8.1 fails
   ([robotools/extractor#78](https://github.com/robotools/extractor/issues/78)).
+- An OS/2 weight class outside 1–1000 is left out; ufoLib2 rejects it, so
+  extractufo fails.
 - `features.fea` is the same for every run. fontFeatures iterates Python
   sets of glyph names, so extractufo's order of `pos cursive` rules, and of
   the glyphs of class 0 in contextual format 2 rules, changes with

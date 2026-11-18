@@ -342,7 +342,8 @@ def write_test_fonts():
     - OpticalSize.ttf: an OS/2 version 5 optical size range;
     - KernClasses.ttf, KernClassesApple.ttf: class-based 'kern' subtables
       (OpenType format 2, Apple format 3) and a format 1 one, which extractor
-      fails on.
+      fails on;
+    - WeightClass0.ttf: an OS/2 usWeightClass of 0, which extractor fails on.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -704,6 +705,10 @@ def write_test_fonts():
         raw_subtable(1, apple_header(1), b"\0" * 4),
     ]
     font.save(deviations / "KernClassesApple.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].usWeightClass = 0
+    font.save(deviations / "WeightClass0.ttf")
 
 
 def main():

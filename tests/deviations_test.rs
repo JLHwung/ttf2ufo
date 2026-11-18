@@ -358,3 +358,10 @@ fn class_based_kern_subtables() {
     assert!(apple.contains(&pair("A", "B", -15)), "{apple:?}");
     assert!(apple.contains(&pair("B", "D", 25)), "{apple:?}");
 }
+
+/// ufoLib2 rejects a weight class outside 1-1000, so extractor fails on it.
+#[test]
+fn weight_class_0_is_left_out() {
+    let ufo = extract("WeightClass0");
+    assert_eq!(ufo.info.get("openTypeOS2WeightClass"), None);
+}
