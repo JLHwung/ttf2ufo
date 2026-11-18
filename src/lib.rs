@@ -102,6 +102,17 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
     let (info, mut lib) = info::extract_info(&font)?;
     timer.lap("info");
 
+    // GDEF glyph classes, which extractor leaves out
+    if let Some(categories) = otl::glyph_categories(&font, &names)?
+        && !categories.is_empty()
+    {
+        let dict = categories
+            .into_iter()
+            .map(|(glyph, category)| (glyph, category.into()))
+            .collect();
+        lib.insert("public.openTypeCategories".into(), Value::Dict(dict));
+    }
+
     // extractOpenTypeGlyphs + extractUnicodeVariationSequences
     let char_map = cmap::char_map_with(&font, &cmap, names.len())?;
     timer.lap("cmap");

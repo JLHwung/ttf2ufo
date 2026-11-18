@@ -21,8 +21,10 @@ use tables::GdefInfo;
 use unparse::Unparser;
 
 /// Decompile the font's GSUB and GPOS tables into feature code as
-/// `fontFeatures.ttLib.unparse(font).asFea()` does, but in a stable order and
-/// without its crash on a one-glyph class 0 (simoncozens/fontFeatures#75).
+/// `fontFeatures.ttLib.unparse(font, do_gdef=True).asFea()` does, but in a
+/// stable order and without its crash on a one-glyph class 0
+/// (simoncozens/fontFeatures#75). extractor doesn't pass `do_gdef`, so its
+/// GDEF block has empty glyph classes.
 pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Error> {
     let has_gsub = font.table_data(Tag::new(b"GSUB")).is_some();
     let has_gpos = font.table_data(Tag::new(b"GPOS")).is_some();
@@ -40,5 +42,7 @@ pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Er
         let gpos = font.gpos()?;
         Unparser::new(&mut ff, &gdef, "GPOS", debg.as_ref()).unparse_gpos(&gpos)?;
     }
+    // GDEFUnparser
+    ff.glyphclasses = tables::glyph_categories(font, &mut ff.syms)?;
     fea::as_fea(&mut ff)
 }

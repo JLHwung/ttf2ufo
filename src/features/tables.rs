@@ -13,7 +13,7 @@ use read_fonts::{FontRef, TableProvider};
 use super::model::{G, Syms};
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
-use crate::otl::coverage_gids;
+use crate::otl::{coverage_gids, glyph_category, glyph_class_def};
 
 /// `Coverage.glyphs` as fontTools' `Coverage.postRead` builds it.
 pub(crate) fn coverage_glyphs(syms: &mut Syms, cov: &CoverageTable) -> Result<Vec<G>, Error> {
@@ -55,6 +55,23 @@ pub(crate) fn class_defs(syms: &mut Syms, cd: &ClassDef) -> Result<ClassDefs, Er
         }
     }
     Ok(defs)
+}
+
+/// fontFeatures' `GDEFUnparser`: the glyphs of GDEF's GlyphClassDef with
+/// their categories, in `classDefs` order (see
+/// [`crate::otl::glyph_categories`]). Empty when the font has no
+/// GlyphClassDef.
+pub(crate) fn glyph_categories(
+    font: &FontRef,
+    syms: &mut Syms,
+) -> Result<Vec<(G, &'static str)>, Error> {
+    let Some(cd) = glyph_class_def(font)? else {
+        return Ok(Vec::new());
+    };
+    Ok(class_defs(syms, &cd)?
+        .into_iter()
+        .filter_map(|(glyph, cls)| Some((glyph, glyph_category(cls)?)))
+        .collect())
 }
 
 /// `GTableUnparser._invertClassDef`: class -> glyphs, in first-seen order,

@@ -320,7 +320,9 @@ def write_test_fonts():
     - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops;
     - SampleTextName.ttf: name IDs 19 (sample text) and 20, which extractor
       takes for the sample text;
-    - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out.
+    - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out;
+    - GdefCategories.ttf: GDEF glyph classes 1-5, which extractor leaves
+      out (class 5 has no category).
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -428,6 +430,16 @@ def write_test_fonts():
     font = _small_font([".notdef"], {})
     font["OS/2"].sFamilyClass = 8 << 8 | 1  # sans serif, IBM neo-grotesque gothic
     font.save(deviations / "FamilyClass.ttf")
+
+    names = [".notdef", "a", "f_i", "acutecomb", "a.part", "x", "semi;colon"]
+    font = _small_font(names, {0x61: "a", 0x301: "acutecomb"}, """
+        table GDEF {
+            GlyphClassDef [a], [f_i], [acutecomb], [a.part];
+        } GDEF;
+        """)
+    # "x" has no category, and FEA can't write "semi;colon"
+    font["GDEF"].table.GlyphClassDef.classDefs.update({"x": 5, "semi;colon": 1})
+    font.save(deviations / "GdefCategories.ttf")
 
 
 def main():

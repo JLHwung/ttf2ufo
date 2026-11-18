@@ -95,6 +95,28 @@ FIXES += [
         '            "maxInstructionDefs": maxp.maxInstructionDefs,\n'
         '            "maxSizeOfInstructions": maxp.maxSizeOfInstructions,\n',
     ),
+    (  # GDEF glyph classes: public.openTypeCategories...
+        "extractor/formats/opentype.py",
+        "    lib[\"public.openTypePostUnderlinePosition\"] = post.underlinePosition\n",
+        "    lib[\"public.openTypePostUnderlinePosition\"] = post.underlinePosition\n"
+        "    if \"GDEF\" in source and source[\"GDEF\"].table.GlyphClassDef is not None:\n"
+        "        names = {1: \"base\", 2: \"ligature\", 3: \"mark\", 4: \"component\"}\n"
+        "        classDefs = source[\"GDEF\"].table.GlyphClassDef.classDefs\n"
+        "        categories = {g: names[c] for g, c in classDefs.items() if c in names}\n"
+        "        if categories:\n"
+        "            lib[\"public.openTypeCategories\"] = categories\n",
+    ),
+    (  # ...and in features.fea, which otherwise gets empty glyph classes
+        "extractor/formats/opentype.py",
+        "        return unparse(source).asFea()\n",
+        "        return unparse(source, do_gdef=True).asFea()\n",
+    ),
+    (  # a class without a category (above 4) is left out, not a KeyError
+        "fontFeatures/ttLib/GDEFUnparser.py",
+        "            self.ff.glyphclasses[key] = classNames[val]\n",
+        "            if val in classNames:\n"
+        "                self.ff.glyphclasses[key] = classNames[val]\n",
+    ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)
 FIXES += [
@@ -220,6 +242,15 @@ FIXES += [
         "            if lang:\n",
         "            if lang and k not in (\"aalt\", \"size\"):\n",
     ),
+    (  # no glyph names in GlyphClassDef that FEA can't write, such as "a;"
+        "fontFeatures/feaLib/FontFeatures.py",
+        "    for k, v in gc.items():\n",
+        "    import re\n"
+        "\n"
+        "    for k, v in gc.items():\n"
+        "        if not re.fullmatch(r\"[A-Za-z_+*:.^~!][A-Za-z0-9_.+*:^~!/-]*\", k):\n"
+        "            continue\n",
+    ),
 ]
 MODULES = {
     "extractor/formats/opentype.py": "extractor.formats.opentype",
@@ -228,6 +259,7 @@ MODULES = {
     "fontFeatures/feaLib/FontFeatures.py": "fontFeatures.feaLib.FontFeatures",
     "fontFeatures/feaLib/Chaining.py": "fontFeatures.feaLib.Chaining",
     "fontFeatures/ttLib/GSUBUnparser.py": "fontFeatures.ttLib.GSUBUnparser",
+    "fontFeatures/ttLib/GDEFUnparser.py": "fontFeatures.ttLib.GDEFUnparser",
 }
 
 

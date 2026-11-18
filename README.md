@@ -86,7 +86,9 @@ Everything `extractufo` writes for a TrueType font:
   lookups are named `ExtensionGSUB…` and `ExtensionGPOS…`, as contextual
   ones are, since the two tables' names could clash. Of 582 tested fonts with
   features, 579 then compile; feaLib can't express the other three (glyph
-  names with `;`, or a mark in two mark classes of one lookup).
+  names with `;`, or a mark in two mark classes of one lookup). Such glyph
+  names are left out of `GlyphClassDef`, where every classified glyph is
+  listed.
 - Some values follow the
   [UFO 3 spec](https://unifiedfontobject.org/versions/ufo3/) where
   extractufo leaves them out or gets them wrong:
@@ -97,6 +99,11 @@ Everything `extractufo` writes for a TrueType font:
   - `openTypeOS2FamilyClass` is extracted from `sFamilyClass`.
   - `public.truetype.instructions` has `maxSizeOfInstructions` with the
     other `maxp` limits.
+  - GDEF glyph classes are kept: in `public.openTypeCategories`, and in
+    `features.fea`'s `GlyphClassDef`, which extractufo writes with empty
+    classes (it doesn't ask fontFeatures to read GDEF). Compiled from
+    extractufo's UFO, a font has no mark glyphs, so lookups that ignore
+    marks don't.
 
 ## Not supported
 

@@ -282,6 +282,8 @@ pub struct FontFeatures<'a> {
     pub routines: Vec<usize>,
     /// `ff.features`: feature tag -> references, in insertion order.
     pub features: IndexMap<String, Vec<FeatRef>>,
+    /// `ff.glyphclasses`: glyph -> GDEF category, from `GDEFUnparser`.
+    pub glyphclasses: Vec<(G, &'static str)>,
 }
 
 impl<'a> FontFeatures<'a> {
@@ -292,6 +294,7 @@ impl<'a> FontFeatures<'a> {
             arena: Vec::new(),
             routines: Vec::new(),
             features: IndexMap::new(),
+            glyphclasses: Vec::new(),
         }
     }
 

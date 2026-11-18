@@ -105,3 +105,31 @@ fn os2_family_class() {
         Some(&Value::Array(vec![Value::Int(8), Value::Int(1)]))
     );
 }
+
+/// extractor leaves out GDEF glyph classes: no public.openTypeCategories,
+/// and empty classes in features.fea's GlyphClassDef. A glyph name FEA
+/// can't write is only left out of features.fea.
+#[test]
+fn gdef_glyph_classes() {
+    let ufo = extract("GdefCategories");
+    let categories = [
+        ("a", "base"),
+        ("f_i", "ligature"),
+        ("acutecomb", "mark"),
+        ("a.part", "component"),
+        ("semi;colon", "base"),
+    ]
+    .into_iter()
+    .map(|(g, c)| (g.to_string(), Value::Str(c.into())))
+    .collect();
+    assert_eq!(
+        ufo.lib.get("public.openTypeCategories"),
+        Some(&Value::Dict(categories))
+    );
+    assert!(
+        ufo.features
+            .contains("GlyphClassDef [a], [f_i], [acutecomb], [a.part];"),
+        "{}",
+        ufo.features
+    );
+}

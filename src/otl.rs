@@ -1,13 +1,14 @@
 //! fontTools' views of the OpenType layout structures that both the kerning
 //! and anchor extraction (`layout`) and the feature unparser (`features`)
 //! read: tags, coverage tables, class definitions and mark attachment
-//! subtables.
+//! subtables; and GDEF's glyph classes, for `features` and the font lib.
 
 use indexmap::IndexMap;
 use read_fonts::ReadError;
 use read_fonts::tables::gpos::{AnchorTable, MarkArray, MarkBasePosFormat1, MarkMarkPosFormat1};
 use read_fonts::tables::layout::{ClassDef, CoverageTable};
 use read_fonts::types::Tag;
+use read_fonts::{FontRef, TableProvider};
 
 use crate::Error;
 use crate::names::GlyphOrder;
@@ -76,6 +77,43 @@ pub fn class_defs(names: &GlyphOrder, cd: &ClassDef) -> Result<IndexMap<String, 
         }
     }
     Ok(defs)
+}
+
+/// GDEF's GlyphClassDef, or `None` when the font has none.
+pub fn glyph_class_def<'a>(font: &FontRef<'a>) -> Result<Option<ClassDef<'a>>, Error> {
+    if font.table_data(Tag::new(b"GDEF")).is_none() {
+        return Ok(None);
+    }
+    Ok(font.gdef()?.glyph_class_def().transpose()?)
+}
+
+/// The category of a GDEF glyph class; classes other than 1-4 have none.
+pub fn glyph_category(cls: u16) -> Option<&'static str> {
+    match cls {
+        1 => Some("base"),
+        2 => Some("ligature"),
+        3 => Some("mark"),
+        4 => Some("component"),
+        _ => None,
+    }
+}
+
+/// GDEF's GlyphClassDef as glyph categories, in `classDefs` order: what
+/// fontFeatures' `GDEFUnparser` puts in `ff.glyphclasses`, and the values
+/// of `public.openTypeCategories`. Classes other than 1-4, which have no
+/// category, are left out. `None` when the font has no GlyphClassDef.
+pub fn glyph_categories(
+    font: &FontRef,
+    names: &GlyphOrder,
+) -> Result<Option<IndexMap<String, &'static str>>, Error> {
+    let Some(cd) = glyph_class_def(font)? else {
+        return Ok(None);
+    };
+    let categories = class_defs(names, &cd)?
+        .into_iter()
+        .filter_map(|(glyph, cls)| Some((glyph, glyph_category(cls)?)))
+        .collect();
+    Ok(Some(categories))
 }
 
 /// A mark-to-base or mark-to-mark subtable (format 1), with the "base" side

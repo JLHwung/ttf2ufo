@@ -77,6 +77,17 @@ impl Block {
     }
 }
 
+/// Whether feaLib's lexer reads `g` as one glyph name: a name start
+/// character, then name characters. FEA can't write other names, such as
+/// ones with `;`.
+fn fea_expressible(g: &str) -> bool {
+    let mut chars = g.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || "_+*:.^~!".contains(c))
+        && chars.all(|c| c.is_ascii_alphanumeric() || "_.+*:^~!/-".contains(c))
+}
+
 /// `GlyphClass(...).asFea()`
 fn glyph_class(out: &mut String, syms: &Syms, glyphs: &[G]) {
     out.push('[');
@@ -919,9 +930,32 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         }
     }
 
-    // add_gdef: the unparser never fills ff.glyphclasses.
+    // add_gdef; FEA's order is base, ligature, mark, component
     top.statement(&mut out);
-    out.push_str("table GDEF {\n    GlyphClassDef [], [], [], [];\n} GDEF;\n");
+    out.push_str("table GDEF {\n    GlyphClassDef ");
+    for (i, category) in ["base", "ligature", "mark", "component"]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push('[');
+        let mut first = true;
+        for &(glyph, c) in &ff.glyphclasses {
+            // a name FEA can't write would make the whole file fail; the
+            // glyph keeps its category in public.openTypeCategories
+            if c == category && fea_expressible(ff.syms.name(glyph)) {
+                if !first {
+                    out.push(' ');
+                }
+                first = false;
+                ff.syms.write(&mut out, glyph);
+            }
+        }
+        out.push(']');
+    }
+    out.push_str(";\n} GDEF;\n");
 
     // Partition routines by rule type.
     let mut chaining: Vec<bool> = ff
