@@ -45,21 +45,24 @@ See the API documentation (`cargo doc --open`) for the rest.
 
 ## What is extracted
 
-Everything `extractufo` writes for a TrueType font, plus what it leaves out
-of the UFO 3 spec (see [Differences from extractufo](#differences-from-extractufo)):
+Everything `extractufo` writes for a TrueType font, plus data it leaves out
+or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
 
 - glyphs: outlines (including fontTools' x shift when a glyph's stored `xMin`
   disagrees with its `hmtx` left side bearing), components with their
   `public.objectLibs` flags, `public.truetype.overlap`, unicodes (in
-  CPython's set order, as extractor lists them), vertical metrics, GPOS mark
-  anchors, and per-glyph TrueType instructions with fontTools' outline hash;
+  CPython's set order, as extractor lists them), vertical metrics, GPOS
+  anchors (mark-to-base, mark-to-mark, mark-to-ligature and cursive), and
+  per-glyph TrueType instructions with fontTools' outline hash;
 - `fontinfo.plist` (head, name, OS/2, hhea, vhea, post, gasp), with ufoLib's
   validators applied the way extractor's `RelaxedInfo` does;
 - `lib.plist`: glyph order, Unicode variation sequences, GDEF glyph
   categories, the `meta` table, the font-wide TrueType programs (`fpgm`,
   `prep`, `cvt `, `maxp` limits);
 - `kerning.plist` and `groups.plist` from GPOS pair positioning (or `kern`);
-- `features.fea`, a port of fontFeatures' `unparse(font, do_gdef=True).asFea()`.
+- `features.fea`, a port of fontFeatures' `unparse(font, do_gdef=True).asFea()`,
+  with what fontFeatures leaves out: mark-to-ligature lookups, feature
+  parameters, ligature carets and the BASE table.
 
 ## Differences from extractufo
 
