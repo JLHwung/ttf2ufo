@@ -109,6 +109,8 @@ cyclic components, and unnamed lookups in a feaLib `Debg` table.
   that differs;
 - `tests/deviations_test.rs`: the fonts where ttf2ufo deliberately differs
   from extractufo;
+- `tests/disk_test.rs`: `save` and `--update` put on disk the files that
+  the golden tests compare, and `--update` rewrites only what changed;
 - unit tests for the Python behaviors that leak into the output (float
   `repr`, CPython set iteration order, tuple hashing, legacy name-record
   codecs, glyph file names), checked against values generated with
@@ -128,6 +130,35 @@ cargo build --release
 tables in `src/agl.rs` and `src/codecs/`, and the codec and glyph file name
 unit-test cases from the Python reference implementation; see
 `tests/data/README.md` for where the test data comes from.
+
+## Benchmarks
+
+`cargo bench` runs two [criterion](https://github.com/bheisler/criterion.rs)
+suites:
+
+- `benches/extract.rs`, in memory: `extract` as a whole, each of its stages
+  (glyph order, `cmap`, glyphs, kerning, features and so on) and the
+  serialization (`to_files`, `.glif` rendering, plists);
+- `benches/write.rs`, on disk: `save`, and `sync` on a package that is up to
+  date, partly changed or missing, each also from the font's bytes, as the
+  command line runs them. A UFO is a file per glyph, so these measure the
+  file system more than ttf2ufo: creating a file takes longer than reading
+  and rendering its glyph.
+
+Both run on the IBM Plex fonts in `tests/data/fonts`, and on the fonts that
+`TTF2UFO_BENCH_FONTS` names (paths separated by `:`), which is how to
+measure a large font:
+
+```sh
+TTF2UFO_BENCH_FONTS=/path/to/Large.ttf cargo bench
+cargo bench --bench extract -- features    # one suite, benchmarks by name
+cargo bench -- --save-baseline before      # to compare with later:
+cargo bench -- --baseline before
+```
+
+`TTF2UFO_BENCH_DIR` is where the `write` suite puts its packages (default:
+the system's temporary directory). `cargo test --benches` runs every
+benchmark once, as a test.
 
 ## License
 

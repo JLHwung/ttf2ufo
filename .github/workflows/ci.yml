@@ -55,3 +55,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+      # every benchmark once, to see that they still run
+      - run: cargo test --locked --benches

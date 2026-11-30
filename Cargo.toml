@@ -7,7 +7,15 @@ repository = "https://github.com/JLHwung/ttf2ufo"
 description = "Extract a UFO from a TrueType font, like ufo-extractor's extractufo"
 keywords = ["font", "ufo", "truetype", "ttf"]
 categories = ["command-line-utilities"]
-exclude = ["/.github", "/tests/*", "!/tests/data/", "/tests/data/*", "!/tests/data/*_cases.*"]
+exclude = ["/.github", "/benches", "/tests/*", "!/tests/data/", "/tests/data/*", "!/tests/data/*_cases.*"]
+
+# benchmarks are in benches/, run by criterion
+[lib]
+bench = false
+
+[[bin]]
+name = "ttf2ufo"
+bench = false
 
 [dependencies]
 indexmap = "2.14.2"
@@ -16,3 +24,14 @@ rayon = "1.12.0"
 read-fonts = "0.47"
 serde_json = "1.0.154"
 sha2 = "0.11.0"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "extract"
+harness = false
+
+[[bench]]
+name = "write"
+harness = false
