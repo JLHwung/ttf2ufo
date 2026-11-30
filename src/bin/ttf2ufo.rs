@@ -49,6 +49,9 @@ fn main() -> ExitCode {
                 ufo.save(&out)?;
                 println!("{}: {} glyphs", out.display(), ufo.glyphs.len());
             }
+            // The process ends here: giving back the memory of a large font
+            // piece by piece first would take as long as reading its glyphs.
+            std::mem::forget(ufo);
             Ok(())
         });
     match result {

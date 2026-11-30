@@ -2,9 +2,9 @@
 //! _extractOpenTypeKerningFromGPOS / _extractOpenTypeKerningFromKern) and mark
 //! anchors (extractAnchors).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use read_fonts::tables::gpos::{
     AnchorTable, Gpos, MarkBasePos, MarkMarkPos, PairPos, PositionLookup, PositionSubtables,
 };
@@ -12,24 +12,47 @@ use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
 
 use crate::Error;
+use crate::features::tables::{ClassDefs, class_defs};
+use crate::fx::{FxHashMap, FxHashSet, FxIndexMap};
 use crate::names::GlyphOrder;
-use crate::otl::{MarkAttachment, class_defs, coverage_glyphs, tag_str};
+use crate::otl::{MarkAttachment, coverage_gids, coverage_glyphs, tag_str};
 use crate::plist::{Dict, Value};
 use crate::pyfmt::{py_set_order, tuple_hash};
+use crate::syms::{G, Syms};
 use crate::ufo::Anchor;
 
 /// (lookup index, subtable index, class index)
 type ClassId = (usize, usize, usize);
-type Members = BTreeSet<String>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// The glyphs of a kerning class: a Python set of glyph names, which
+/// extractor sorts where it uses it. Here it is sorted by name, each glyph
+/// once.
+type Members = Vec<G>;
+
+/// One side of a kerning pair. Glyph names and classes are numbers, so that
+/// the pairs, which extractor rewrites three times over, are small and
+/// cheap to hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Side {
-    Glyph(String),
-    Class(ClassId),
-    Name(String),
+    Glyph(G),
+    /// A class, as its index in [`Kerning::ids`].
+    Class(u32),
+    /// A group name.
+    Name(G),
 }
 
-type Pairs = IndexMap<(Side, Side), i64>;
+type Pairs = FxIndexMap<(Side, Side), i64>;
+
+/// The classes of one side of a subtable or more, by index in
+/// [`Kerning::ids`].
+type Classes = FxIndexMap<u32, Members>;
+
+/// What the kerning extraction keeps while it runs.
+struct Kerning<'a> {
+    syms: Syms<'a>,
+    /// Every class seen.
+    ids: Vec<ClassId>,
+}
 
 /// `_makeScriptOrder`: script tags, sorted.
 fn script_order(gpos: &Gpos) -> Result<Vec<String>, Error> {
@@ -112,37 +135,39 @@ fn gpos_lookup<'a>(gpos: &Gpos<'a>, index: usize) -> Result<PositionLookup<'a>, 
     Ok(gpos.lookup_list()?.lookups().get(index)?)
 }
 
-/// `_extractFeatureClasses`
+/// `_extractFeatureClasses`: the classes of a class definition, in the order
+/// fontTools' dict has them, then class 0, and the index of each class
+/// number.
 fn feature_classes(
+    st: &mut Kerning,
     lookup: usize,
     subtable: usize,
-    defs: &IndexMap<String, u16>,
-    coverage: Option<&[String]>,
-) -> IndexMap<ClassId, Members> {
-    let mut class_dict: IndexMap<u16, Members> = IndexMap::new();
+    defs: &ClassDefs,
+    coverage: Option<&[G]>,
+) -> (Classes, FxHashMap<usize, u32>) {
+    let mut class_dict: FxIndexMap<u16, Members> = FxIndexMap::default();
     for (glyph, cls) in defs {
-        class_dict.entry(*cls).or_default().insert(glyph.clone());
+        class_dict.entry(*cls).or_default().push(*glyph);
     }
-    let mut class0 = Members::new();
-    if let Some(coverage) = coverage {
-        if let Some(existing) = class_dict.get(&0) {
-            class0 = existing
-                .iter()
-                .filter(|g| coverage.contains(g))
-                .cloned()
-                .collect();
-        } else {
-            class0 = coverage.iter().cloned().collect();
-            for members in class_dict.values() {
-                class0.retain(|g| !members.contains(g));
-            }
-        }
-    }
+    // a class definition has no class 0: it is the rest of the coverage
+    let class0 = coverage
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|g| !defs.contains_key(g))
+        .collect();
     class_dict.insert(0, class0);
-    class_dict
-        .into_iter()
-        .map(|(cls, m)| ((lookup, subtable, cls as usize), m))
-        .collect()
+    let mut classes = Classes::default();
+    let mut index = FxHashMap::default();
+    for (cls, mut members) in class_dict {
+        st.syms.sort(&mut members);
+        members.dedup();
+        let id = st.ids.len() as u32;
+        st.ids.push((lookup, subtable, cls as usize));
+        index.insert(cls as usize, id);
+        classes.insert(id, members);
+    }
+    (classes, index)
 }
 
 fn x_advance(record: &read_fonts::tables::gpos::ValueRecord) -> Option<i64> {
@@ -150,43 +175,37 @@ fn x_advance(record: &read_fonts::tables::gpos::ValueRecord) -> Option<i64> {
 }
 
 /// `_gatherKerningForLookup`
-#[allow(clippy::type_complexity)]
 fn kerning_for_lookup(
+    st: &mut Kerning,
     gpos: &Gpos,
     index: usize,
-    names: &GlyphOrder,
-) -> Result<
-    Option<(
-        Pairs,
-        IndexMap<ClassId, Members>,
-        IndexMap<ClassId, Members>,
-    )>,
-    Error,
-> {
+) -> Result<Option<(Pairs, Classes, Classes)>, Error> {
     let lookup = gpos_lookup(gpos, index)?;
     if !matches!(lookup.lookup_type(), 2 | 9) {
         return Ok(None);
     }
-    let mut kerning = Pairs::new();
-    let mut left = IndexMap::new();
-    let mut right = IndexMap::new();
+    let mut kerning = Pairs::default();
+    let mut left = Classes::default();
+    let mut right = Classes::default();
     let PositionSubtables::Pair(subtables) = lookup.subtables()? else {
         return Ok(Some((kerning, left, right)));
     };
     for (si, subtable) in subtables.iter().enumerate() {
         match subtable? {
             PairPos::Format1(t) => {
-                let coverage = coverage_glyphs(names, &t.coverage()?)?;
+                let coverage = st.syms.glyphs(coverage_gids(&t.coverage()?)?);
                 let use_first = !t.value_format1().is_empty();
                 if t.pair_sets().len() < coverage.len() {
                     // `pairSets[index]` for every coverage glyph: IndexError
                     return Err("PairPos format 1 has fewer PairSets than coverage glyphs".into());
                 }
                 for (i, pair_set) in t.pair_sets().iter().enumerate() {
-                    let Some(left_name) = coverage.get(i) else {
+                    let Some(&left_glyph) = coverage.get(i) else {
                         break;
                     };
-                    for record in pair_set?.pair_value_records().iter() {
+                    let pair_set = pair_set?;
+                    kerning.reserve(pair_set.pair_value_count() as usize);
+                    for record in pair_set.pair_value_records().iter() {
                         let record = record?;
                         let value = if use_first {
                             record.value_record1()
@@ -194,24 +213,25 @@ fn kerning_for_lookup(
                             record.value_record2()
                         };
                         if let Some(v) = x_advance(value) {
-                            let right_name = names.name(record.second_glyph().to_u32());
-                            kerning.insert(
-                                (Side::Glyph(left_name.clone()), Side::Glyph(right_name)),
-                                v,
-                            );
+                            let right_glyph = st.syms.glyph(record.second_glyph().to_u32());
+                            kerning.insert((Side::Glyph(left_glyph), Side::Glyph(right_glyph)), v);
                         }
                     }
                 }
             }
             PairPos::Format2(t) => {
-                let coverage = coverage_glyphs(names, &t.coverage()?)?;
-                let l = feature_classes(
-                    index,
-                    si,
-                    &class_defs(names, &t.class_def1()?)?,
-                    Some(&coverage),
-                );
-                let r = feature_classes(index, si, &class_defs(names, &t.class_def2()?)?, None);
+                let coverage = st.syms.glyphs(coverage_gids(&t.coverage()?)?);
+                let defs = class_defs(&mut st.syms, &t.class_def1()?)?;
+                let (l, mut left_index) = feature_classes(st, index, si, &defs, Some(&coverage));
+                let defs = class_defs(&mut st.syms, &t.class_def2()?)?;
+                let (r, mut right_index) = feature_classes(st, index, si, &defs, None);
+                // a class without glyphs is in no class definition
+                let mut class = |index_of: &mut FxHashMap<usize, u32>, cls: usize| {
+                    *index_of.entry(cls).or_insert_with(|| {
+                        st.ids.push((index, si, cls));
+                        st.ids.len() as u32 - 1
+                    })
+                };
                 let use_first = !t.value_format1().is_empty();
                 for (c1, class1) in t.class1_records().iter().enumerate() {
                     let class1 = class1?;
@@ -223,10 +243,11 @@ fn kerning_for_lookup(
                             class2.value_record2()
                         };
                         if let Some(v) = x_advance(value).filter(|v| *v != 0) {
-                            kerning.insert(
-                                (Side::Class((index, si, c1)), Side::Class((index, si, c2))),
-                                v,
+                            let pair = (
+                                Side::Class(class(&mut left_index, c1)),
+                                Side::Class(class(&mut right_index, c2)),
                             );
+                            kerning.insert(pair, v);
                         }
                     }
                 }
@@ -241,15 +262,13 @@ fn kerning_for_lookup(
 }
 
 /// `_findSingleMemberGroups`: removes one-glyph classes, returning them.
-fn find_single_member_groups(
-    groups: &mut [Vec<IndexMap<ClassId, Members>>],
-) -> HashMap<ClassId, String> {
-    let mut singles = HashMap::new();
+fn find_single_member_groups(groups: &mut [Vec<Classes>]) -> FxHashMap<u32, Side> {
+    let mut singles = FxHashMap::default();
     for group in groups.iter_mut() {
         for dict in group.iter_mut() {
             dict.retain(|id, members| {
-                if members.len() == 1 {
-                    singles.insert(*id, members.iter().next().unwrap().clone());
+                if let [glyph] = members[..] {
+                    singles.insert(*id, Side::Glyph(glyph));
                     false
                 } else {
                     true
@@ -260,16 +279,22 @@ fn find_single_member_groups(
     singles
 }
 
+/// The pairs with their classes replaced as `left` and `right` tell: a
+/// Python dict filled in the pairs' order, so of the pairs that become the
+/// same, the first decides the place and the last the value.
 fn rename_pairs(
     kerning: Pairs,
-    left: &HashMap<ClassId, Side>,
-    right: &HashMap<ClassId, Side>,
+    left: &FxHashMap<u32, Side>,
+    right: &FxHashMap<u32, Side>,
 ) -> Pairs {
-    let map = |side: Side, rename: &HashMap<ClassId, Side>| match side {
-        Side::Class(id) => rename.get(&id).cloned().unwrap_or(Side::Class(id)),
+    if left.is_empty() && right.is_empty() {
+        return kerning;
+    }
+    let map = |side: Side, rename: &FxHashMap<u32, Side>| match side {
+        Side::Class(id) => rename.get(&id).copied().unwrap_or(side),
         other => other,
     };
-    let mut out = Pairs::new();
+    let mut out = Pairs::with_capacity_and_hasher(kerning.len(), Default::default());
     for ((l, r), v) in kerning {
         out.insert((map(l, left), map(r, right)), v);
     }
@@ -278,75 +303,141 @@ fn rename_pairs(
 
 /// `_mergeClasses`: classes in first-seen order, and the rename map of
 /// classes merged into an identical one.
-fn merge_classes(
-    groups: &[Vec<IndexMap<ClassId, Members>>],
-) -> (IndexMap<ClassId, Members>, HashMap<ClassId, Side>) {
-    let mut tree: IndexMap<Members, Vec<ClassId>> = IndexMap::new();
+fn merge_classes(st: &Kerning, groups: &[Vec<Classes>]) -> (Classes, FxHashMap<u32, Side>) {
+    let mut tree: IndexMap<&Members, Vec<u32>> = IndexMap::new();
     for group in groups {
         for dict in group {
             for (id, members) in dict {
-                let ids = tree.entry(members.clone()).or_default();
+                let ids = tree.entry(members).or_default();
                 if !ids.contains(id) {
                     ids.push(*id);
                 }
             }
         }
     }
-    let mut classes = IndexMap::new();
-    let mut rename = HashMap::new();
+    let mut classes = Classes::default();
+    let mut rename = FxHashMap::default();
     for (members, ids) in tree {
         // names.pop() on a Python set of tuples
-        let order = py_set_order(
-            ids.iter()
-                .map(|id| (tuple_hash(&[id.0 as u64, id.1 as u64, id.2 as u64]), *id)),
-        );
+        let order = py_set_order(ids.iter().map(|&id| {
+            let (lookup, subtable, class) = st.ids[id as usize];
+            let hash = tuple_hash(&[lookup as u64, subtable as u64, class as u64]);
+            (hash, id)
+        }));
         let keep = order[0];
         for other in &order[1..] {
             rename.insert(*other, Side::Class(keep));
         }
-        classes.insert(keep, members);
+        classes.insert(keep, members.clone());
     }
     (classes, rename)
 }
 
 /// `_renameClasses`
-fn rename_classes(classes: &IndexMap<ClassId, Members>, prefix: &str) -> HashMap<ClassId, Side> {
-    let mut rename: HashMap<ClassId, Side> = HashMap::new();
-    let mut used: IndexSet<String> = IndexSet::new();
+fn rename_classes(st: &mut Kerning, classes: &Classes, prefix: &str) -> FxHashMap<u32, Side> {
+    let mut rename = FxHashMap::default();
+    let mut used: FxHashSet<G> = FxHashSet::default();
     for (id, glyphs) in classes {
-        let name = match glyphs.len() {
-            0 => format!("{prefix}_empty_lu.{}_st.{}_cl.{}", id.0, id.1, id.2),
-            1 => glyphs.iter().next().unwrap().clone(),
-            _ => format!("{prefix}{}", glyphs.iter().next().unwrap()),
+        let name = match glyphs[..] {
+            [] => {
+                let (lookup, subtable, class) = st.ids[*id as usize];
+                let name = format!("{prefix}_empty_lu.{lookup}_st.{subtable}_cl.{class}");
+                st.syms.intern(&name)
+            }
+            [glyph] => glyph,
+            // the first of the sorted names
+            [first, ..] => {
+                let name = format!("{prefix}{}", st.syms.name(first));
+                st.syms.intern(&name)
+            }
         };
-        if used.insert(name.clone()) {
+        if used.insert(name) {
             rename.insert(*id, Side::Name(name));
         } else {
-            eprintln!("  Dropping duplicate group rename target:\n    {id:?} -> {name}");
+            eprintln!(
+                "  Dropping duplicate group rename target:\n    {:?} -> {}",
+                st.ids[*id as usize],
+                st.syms.name(name)
+            );
         }
     }
     rename
 }
 
-fn side_name(side: &Side) -> Result<String, Error> {
+/// The name of a side, as a number.
+fn side_name(st: &Kerning, side: Side) -> Result<G, Error> {
     match side {
-        Side::Glyph(n) | Side::Name(n) => Ok(n.clone()),
-        Side::Class(id) => Err(format!("kerning class {id:?} could not be named").into()),
+        Side::Glyph(name) | Side::Name(name) => Ok(name),
+        Side::Class(id) => {
+            Err(format!("kerning class {:?} could not be named", st.ids[id as usize]).into())
+        }
     }
+}
+
+/// kerning.plist: first glyph or group -> second glyph or group -> value.
+/// Of the pairs with the same two names, the last one counts.
+fn nested(st: &Kerning, kerning: Vec<((Side, Side), i64)>) -> Result<Dict, Error> {
+    let mut pairs: Vec<(G, G, i64)> = Vec::with_capacity(kerning.len());
+    for ((l, r), v) in kerning {
+        pairs.push((side_name(st, l)?, side_name(st, r)?, v));
+    }
+    if pairs.is_empty() {
+        return Ok(Dict::new());
+    }
+    // Where each name comes among the names in use, sorted. Sorting the
+    // pairs by that, and so by name, lets both levels of the dict be built
+    // in order, which takes far fewer string comparisons than inserting.
+    let mut used = vec![false; st.syms.len()];
+    let mut names: Vec<G> = Vec::new();
+    for name in pairs.iter().flat_map(|&(l, r, _)| [l, r]) {
+        if !std::mem::replace(&mut used[name as usize], true) {
+            names.push(name);
+        }
+    }
+    st.syms.sort(&mut names);
+    let mut position: FxHashMap<G, u32> = FxHashMap::default();
+    position.extend(names.iter().enumerate().map(|(i, &g)| (g, i as u32)));
+    let mut keyed: Vec<(u64, i64)> = pairs
+        .iter()
+        .map(|&(l, r, v)| ((position[&l] as u64) << 32 | position[&r] as u64, v))
+        .collect();
+    // stable: the last of equal pairs stays last
+    keyed.sort_by_key(|&(key, _)| key);
+    let name = |position: u64| st.syms.name(names[position as u32 as usize]).to_string();
+    let mut out: Vec<(String, Value)> = Vec::new();
+    let mut seconds: Vec<(String, Value)> = Vec::new();
+    for (i, &(key, value)) in keyed.iter().enumerate() {
+        let next = keyed.get(i + 1).map(|&(next, _)| next);
+        if next == Some(key) {
+            continue;
+        }
+        seconds.push((name(key), Value::Int(value)));
+        if next.map(|next| next >> 32) != Some(key >> 32) {
+            let seconds: Dict = std::mem::take(&mut seconds).into_iter().collect();
+            out.push((name(key >> 32), Value::Dict(seconds)));
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// (kerning.plist, groups.plist) contents.
 pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict), Error> {
-    let mut kerning = Pairs::new();
+    let mut st = Kerning {
+        syms: Syms::new(names),
+        ids: Vec::new(),
+    };
+    // the pairs, while they are looked up by their sides, and in the end
+    let mut kerning = Pairs::default();
+    let mut pairs: Vec<((Side, Side), i64)> = Vec::new();
     let mut groups = Dict::new();
     if let Ok(gpos) = font.gpos() {
         let mut kerning_dicts: Vec<Vec<Pairs>> = Vec::new();
-        let mut left_dicts: Vec<Vec<IndexMap<ClassId, Members>>> = Vec::new();
-        let mut right_dicts: Vec<Vec<IndexMap<ClassId, Members>>> = Vec::new();
+        let mut left_dicts: Vec<Vec<Classes>> = Vec::new();
+        let mut right_dicts: Vec<Vec<Classes>> = Vec::new();
         for lookups in lookups_by_script(&gpos, &["kern"])? {
             let (mut k, mut l, mut r) = (Vec::new(), Vec::new(), Vec::new());
             for index in lookups {
-                if let Some((pairs, lc, rc)) = kerning_for_lookup(&gpos, index, names)? {
+                if let Some((pairs, lc, rc)) = kerning_for_lookup(&mut st, &gpos, index)? {
                     k.push(pairs);
                     l.push(lc);
                     r.push(rc);
@@ -358,36 +449,45 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
                 right_dicts.push(r);
             }
         }
-        for group in kerning_dicts.iter().rev() {
-            for dict in group {
-                for (key, value) in dict {
-                    kerning.insert(key.clone(), *value);
+        if let [group] = &mut kerning_dicts[..]
+            && let [dict] = &mut group[..]
+        {
+            kerning = std::mem::take(dict);
+        } else {
+            for group in kerning_dicts.iter().rev() {
+                for dict in group {
+                    for (key, value) in dict {
+                        kerning.insert(*key, *value);
+                    }
                 }
             }
         }
         let left_singles = find_single_member_groups(&mut left_dicts);
         let right_singles = find_single_member_groups(&mut right_dicts);
-        let as_glyph = |m: HashMap<ClassId, String>| -> HashMap<ClassId, Side> {
-            m.into_iter().map(|(k, v)| (k, Side::Glyph(v))).collect()
-        };
-        kerning = rename_pairs(kerning, &as_glyph(left_singles), &as_glyph(right_singles));
-        let (left_classes, left_merge) = merge_classes(&left_dicts);
-        let (right_classes, right_merge) = merge_classes(&right_dicts);
+        kerning = rename_pairs(kerning, &left_singles, &right_singles);
+        let (left_classes, left_merge) = merge_classes(&st, &left_dicts);
+        let (right_classes, right_merge) = merge_classes(&st, &right_dicts);
         for classes in [&left_classes, &right_classes] {
-            let mut owner: HashMap<&String, usize> = HashMap::new();
-            for members in classes.values() {
-                for g in members {
-                    *owner.entry(g).or_default() += 1;
-                }
-            }
-            if owner.values().any(|n| *n > 1) {
+            let mut seen: FxHashSet<G> = FxHashSet::default();
+            if !classes.values().flatten().all(|g| seen.insert(*g)) {
                 return Err("Kerning classes are in an conflicting state.".into());
             }
         }
         kerning = rename_pairs(kerning, &left_merge, &right_merge);
-        let left_rename = rename_classes(&left_classes, "public.kern1.");
-        let right_rename = rename_classes(&right_classes, "public.kern2.");
-        kerning = rename_pairs(kerning, &left_rename, &right_rename);
+        let left_rename = rename_classes(&mut st, &left_classes, "public.kern1.");
+        let right_rename = rename_classes(&mut st, &right_classes, "public.kern2.");
+        // Each class gets a name of its own, and no pair has a name yet, so
+        // pairs that differ still do: the pairs are renamed where they are.
+        pairs = kerning
+            .drain(..)
+            .map(|((l, r), v)| {
+                let renamed = |side: Side, rename: &FxHashMap<u32, Side>| match side {
+                    Side::Class(id) => rename.get(&id).copied().unwrap_or(side),
+                    other => other,
+                };
+                ((renamed(l, &left_rename), renamed(r, &right_rename)), v)
+            })
+            .collect();
         for (classes, rename) in [
             (&left_classes, &left_rename),
             (&right_classes, &right_rename),
@@ -396,36 +496,30 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
                 if glyphs.len() == 1 {
                     continue;
                 }
-                let name = side_name(&rename.get(id).cloned().unwrap_or(Side::Class(*id)))?;
+                let side = rename.get(id).copied().unwrap_or(Side::Class(*id));
+                let name = st.syms.name(side_name(&st, side)?).to_string();
                 groups.insert(
                     name,
-                    Value::Array(glyphs.iter().map(|g| g.clone().into()).collect()),
+                    Value::Array(glyphs.iter().map(|g| st.syms.name(*g).into()).collect()),
                 );
             }
         }
     }
-    if kerning.is_empty()
+    if pairs.is_empty()
         && let Some(data) = font.table_data(Tag::new(b"kern"))
     {
-        kerning = kern_table(data.as_bytes(), names)?;
+        pairs = kern_table(data.as_bytes(), &mut st.syms)?
+            .into_iter()
+            .collect();
         groups = Dict::new();
     }
-
-    let mut nested = Dict::new();
-    for ((l, r), v) in kerning {
-        let (l, r) = (side_name(&l)?, side_name(&r)?);
-        let entry = nested.entry(l).or_insert_with(|| Value::Dict(Dict::new()));
-        if let Value::Dict(d) = entry {
-            d.insert(r, Value::Int(v));
-        }
-    }
-    Ok((nested, groups))
+    Ok((nested(&st, pairs)?, groups))
 }
 
 /// `_extractOpenTypeKerningFromKern`, over fontTools' `kern` decompile: the
 /// OpenType (version 0) and Apple (version 1.0) layouts. Every subtable must
 /// be format 0: other formats have no `version`, so extractor fails on them.
-fn kern_table(d: &[u8], names: &GlyphOrder) -> Result<Pairs, Error> {
+fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
     fn be(d: &[u8], at: usize, n: usize) -> Result<u64, Error> {
         let bytes = d.get(at..at + n).ok_or("bad 'kern' table")?;
         Ok(bytes.iter().fold(0u64, |v, b| v << 8 | *b as u64))
@@ -439,7 +533,7 @@ fn kern_table(d: &[u8], names: &GlyphOrder) -> Result<Pairs, Error> {
     } else {
         (false, version == 1, be(d, 2, 2)?, &d[4..])
     };
-    let mut pairs = Pairs::new();
+    let mut pairs = Pairs::default();
     for _ in 0..n_tables {
         let (mut length, format) = if apple_header {
             (be(data, 0, 4)? as usize, be(data, 5, 1)?)
@@ -474,8 +568,8 @@ fn kern_table(d: &[u8], names: &GlyphOrder) -> Result<Pairs, Error> {
             let value = be(body, p + 4, 2)? as u16 as i16 as i64;
             pairs.insert(
                 (
-                    Side::Glyph(names.name(be(body, p, 2)? as u32)),
-                    Side::Glyph(names.name(be(body, p + 2, 2)? as u32)),
+                    Side::Glyph(syms.glyph(be(body, p, 2)? as u32)),
+                    Side::Glyph(syms.glyph(be(body, p + 2, 2)? as u32)),
                 ),
                 value,
             );

@@ -1,14 +1,61 @@
-//! The unparser's views of class definitions (`_invertClassDef`) and of the
-//! GDEF data it looks at. Coverage and ClassDef reading is shared with the
-//! kerning extraction, in [`crate::otl`].
+//! The unparser's views of coverage tables, of class definitions
+//! (`_invertClassDef`) and of the GDEF data it looks at, with glyphs as
+//! [`G`] numbers. The glyph IDs of a coverage table are read by
+//! [`crate::otl`], which the kerning extraction shares.
 
-use indexmap::IndexMap;
+use std::cell::OnceCell;
+use std::rc::Rc;
+
 use read_fonts::tables::gdef::Gdef;
+use read_fonts::tables::layout::{ClassDef, CoverageTable};
 use read_fonts::{FontRef, TableProvider};
 
+use super::model::{G, Syms};
 use crate::Error;
-use crate::names::GlyphOrder;
-use crate::otl::{class_defs, coverage_glyphs};
+use crate::fx::{FxHashMap, FxIndexMap};
+use crate::otl::coverage_gids;
+
+/// `Coverage.glyphs` as fontTools' `Coverage.postRead` builds it.
+pub(crate) fn coverage_glyphs(syms: &mut Syms, cov: &CoverageTable) -> Result<Vec<G>, Error> {
+    Ok(syms.glyphs(coverage_gids(cov)?))
+}
+
+/// `ClassDef.classDefs`: glyph -> class, in the order fontTools' dict has.
+pub(crate) type ClassDefs = FxIndexMap<G, u16>;
+
+/// `ClassDef.classDefs` as fontTools' `ClassDef.postRead` builds it (class 0
+/// entries are omitted).
+pub(crate) fn class_defs(syms: &mut Syms, cd: &ClassDef) -> Result<ClassDefs, Error> {
+    let mut defs = ClassDefs::default();
+    match cd {
+        ClassDef::Format1(t) => {
+            let start = t.start_glyph_id().to_u32();
+            for (i, cls) in t.class_value_array().iter().enumerate() {
+                let cls = cls.get();
+                if cls != 0 {
+                    defs.insert(syms.glyph(start + i as u32), cls);
+                }
+            }
+        }
+        ClassDef::Format2(t) => {
+            for rec in t.class_range_records() {
+                let cls = rec.class();
+                if cls == 0 {
+                    continue;
+                }
+                let start = rec.start_glyph_id().to_u32();
+                let end = rec.end_glyph_id().to_u32();
+                for gid in start..end + 1 {
+                    defs.insert(syms.glyph(gid), cls);
+                }
+            }
+        }
+        other => {
+            return Err(format!("unsupported ClassDef format {}", other.class_format()).into());
+        }
+    }
+    Ok(defs)
+}
 
 /// `GTableUnparser._invertClassDef`: class -> glyphs, in first-seen order,
 /// plus class 0 holding every other glyph of the font.
@@ -18,33 +65,64 @@ use crate::otl::{class_defs, coverage_glyphs};
 /// classes before output, so this only shows through in contextual format 2
 /// rules whose class 0 has 2 to 5 glyphs (larger classes are sorted into
 /// named classes).
-pub fn invert_class_def(
-    names: &GlyphOrder,
-    defs: &IndexMap<String, u16>,
-) -> IndexMap<u16, Vec<String>> {
-    let mut classes: IndexMap<u16, Vec<String>> = IndexMap::new();
-    for (glyph, cls) in defs {
-        classes.entry(*cls).or_default().push(glyph.clone());
+pub struct Classes {
+    defs: ClassDefs,
+    by_class: FxHashMap<u16, Rc<[G]>>,
+    /// Most of the font, and often not used by any rule: made when asked for.
+    class0: OnceCell<Rc<[G]>>,
+}
+
+impl Classes {
+    pub fn new(defs: ClassDefs) -> Self {
+        let mut by_class: FxHashMap<u16, Vec<G>> = FxHashMap::default();
+        for (&glyph, &cls) in &defs {
+            by_class.entry(cls).or_default().push(glyph);
+        }
+        Classes {
+            defs,
+            by_class: by_class
+                .into_iter()
+                .map(|(cls, glyphs)| (cls, glyphs.into()))
+                .collect(),
+            class0: OnceCell::new(),
+        }
     }
-    let class0: Vec<String> = names
-        .names()
-        .iter()
-        .filter(|g| !defs.contains_key(g.as_str()))
-        .cloned()
-        .collect();
-    classes.insert(0, class0);
-    classes
+
+    /// Whether the class has an entry; class 0 always has.
+    pub fn has(&self, cls: u16) -> bool {
+        cls == 0 || self.by_class.contains_key(&cls)
+    }
+
+    /// The glyphs of a class.
+    pub fn get(&self, syms: &Syms, cls: u16) -> Option<&Rc<[G]>> {
+        if cls != 0 {
+            return self.by_class.get(&cls);
+        }
+        Some(self.class0.get_or_init(|| {
+            let n = syms.glyph_count();
+            let mut defined = vec![false; n as usize];
+            for &glyph in self.defs.keys() {
+                if let Some(d) = defined.get_mut(glyph as usize) {
+                    *d = true;
+                }
+            }
+            (0..n)
+                .map(|gid| syms.in_order(gid))
+                .filter(|&glyph| !defined[glyph as usize])
+                .collect()
+        }))
+    }
 }
 
 /// The parts of GDEF that the unparser reads. Each is `Err` when reading it
 /// would fail in Python (missing table or subtable).
 pub struct GdefInfo {
-    pub mark_attach: Result<IndexMap<String, u16>, String>,
-    pub mark_glyph_sets: Result<Vec<Vec<String>>, String>,
+    pub mark_attach: Result<ClassDefs, String>,
+    pub mark_glyph_sets: Result<Vec<Rc<[G]>>, String>,
 }
 
 impl GdefInfo {
-    pub fn load(font: &FontRef, names: &GlyphOrder) -> Self {
+    pub fn load(font: &FontRef, syms: &mut Syms) -> Self {
         let gdef: Option<Gdef> = font.gdef().ok();
         let Some(gdef) = gdef else {
             let missing = "the font has no GDEF table".to_string();
@@ -57,7 +135,7 @@ impl GdefInfo {
             None => Err("GDEF has no MarkAttachClassDef".to_string()),
             Some(cd) => cd
                 .map_err(|e| e.to_string())
-                .and_then(|cd| class_defs(names, &cd).map_err(|e| e.to_string())),
+                .and_then(|cd| class_defs(syms, &cd).map_err(|e| e.to_string())),
         };
         let mark_glyph_sets = match gdef.original_mark_glyph_sets_def() {
             None => Err("GDEF has no MarkGlyphSetsDef".to_string()),
@@ -66,7 +144,8 @@ impl GdefInfo {
                     .iter()
                     .map(|c| {
                         c.map_err(Error::from)
-                            .and_then(|c| coverage_glyphs(names, &c))
+                            .and_then(|c| coverage_glyphs(syms, &c))
+                            .map(Rc::from)
                             .map_err(|e| e.to_string())
                     })
                     .collect()

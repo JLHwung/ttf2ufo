@@ -1,10 +1,13 @@
 //! TrueType bytecode disassembly: a port of ufo-extractor's `InstructionStream`
 //! (extractor/stream.py), producing fontTools ("ttx") or VTT assembly.
 
+use std::sync::LazyLock;
+
 use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
 
 use crate::Error;
+use crate::buf::{LONGEST_INT, write_int};
 use crate::plist::{Dict, Value};
 
 /// (opcode, mnemonic, argBits, descriptive name), as in fontTools' ttProgram.
@@ -246,15 +249,168 @@ pub fn font_lib(font: &FontRef) -> Result<Dict, Error> {
 /// What ufo-extractor stores in `public.truetype.instructions` for a program:
 /// the TTX assembly between newlines.
 pub fn lib_assembly(bytecode: &[u8]) -> Result<String, Error> {
-    let mut asm = raw_assembly(bytecode, Dialect::Ttx)?;
-    let trimmed = asm.trim();
-    // Usually only the leading newline is trimmed: append in place.
-    if !trimmed.is_empty() && trimmed.len() + 1 == asm.len() && asm.starts_with('\n') {
-        asm.push('\n');
-        Ok(asm)
-    } else {
-        Ok(format!("\n{trimmed}\n"))
+    lib_assembly_with(bytecode, &mut Vec::new())
+}
+
+/// [`lib_assembly`], with a buffer to disassemble into. A font has a
+/// program per glyph: reusing the buffer saves growing a string for each.
+pub(crate) fn lib_assembly_with(bytecode: &[u8], scratch: &mut Vec<u8>) -> Result<String, Error> {
+    let trimmed = ttx_assembly_into(bytecode, scratch)?.trim();
+    let mut asm = String::with_capacity(trimmed.len() + 2);
+    asm.push('\n');
+    asm.push_str(trimmed);
+    asm.push('\n');
+    Ok(asm)
+}
+
+/// The longest text of an instruction: [`TtxOp::text`] has this size.
+const TTX_TEXT: usize = 64;
+
+/// How an instruction takes part in TTX assembly.
+struct TtxOp {
+    /// `{mnemonic}[{bits}]\t/* {name} */`, or for a push instruction what
+    /// comes before the number of values: `{mnemonic}[ ]\t/* `. The text
+    /// is `len` bytes long; copying all of a fixed size is much faster than
+    /// copying a length that is only known at run time.
+    text: [u8; TTX_TEXT],
+    len: usize,
+    /// EIF, ELSE and ENDF are indented one level less than what they end.
+    dedent: bool,
+    /// What follows ELSE, FDEF and IF is indented one level more.
+    indent: bool,
+    push: Option<Push>,
+}
+
+/// A push instruction's values.
+struct Push {
+    /// How many, when the opcode tells (PUSHB, PUSHW); NPUSHB and NPUSHW
+    /// have the number in the next byte.
+    count: Option<usize>,
+    /// Whether they are words (two bytes, signed) or bytes.
+    words: bool,
+}
+
+/// Every opcode's [`TtxOp`].
+static TTX_OPS: LazyLock<Vec<Option<TtxOp>>> = LazyLock::new(|| {
+    (0..=255u8)
+        .map(|opcode| {
+            let op = OPCODES[opcode as usize]?;
+            let name = op.mnemonic;
+            let push = matches!(name, "NPUSHB" | "NPUSHW" | "PUSHB" | "PUSHW").then(|| Push {
+                count: name
+                    .starts_with("PUSH")
+                    .then(|| (opcode - op.base) as usize + 1),
+                words: !name.ends_with('B'),
+            });
+            let line = if push.is_some() {
+                // no bits for push instructions
+                format!("{name}[ ]\t/* ")
+            } else if op.arg_bits == 0 {
+                format!("{name}[ ]\t/* {} */", op.name)
+            } else {
+                let bits = num2binary(opcode - op.base, op.arg_bits);
+                format!("{name}[{bits}]\t/* {} */", op.name)
+            };
+            let mut text = [0; TTX_TEXT];
+            text[..line.len()].copy_from_slice(line.as_bytes());
+            Some(TtxOp {
+                text,
+                len: line.len(),
+                dedent: matches!(name, "EIF" | "ELSE" | "ENDF"),
+                indent: matches!(name, "ELSE" | "FDEF" | "IF"),
+                push,
+            })
+        })
+        .collect()
+});
+
+/// [`raw_assembly`] in the TTX dialect, written to `out`, which it returns
+/// as text.
+///
+/// A font can have megabytes of glyph programs, so this goes by a table
+/// made ahead (the text of an instruction depends on its opcode alone, but
+/// for the values pushed), and it writes into room made ahead rather than
+/// appending piece by piece.
+fn ttx_assembly_into<'a>(bytecode: &[u8], out: &'a mut Vec<u8>) -> Result<&'a str, Error> {
+    const PUSHED: &[u8; 17] = b" values pushed */";
+    /// Two spaces per level of indentation.
+    fn pad(out: &mut [u8], at: usize, indent: usize) -> usize {
+        let end = at + 2 * indent;
+        out[at..end].fill(b' ');
+        end
     }
+    let ops = &*TTX_OPS;
+    let mut indent: usize = 0;
+    // extractor's indentation can go below zero, which indents like zero
+    let mut below: usize = 0;
+    let mut bytes = bytecode.iter();
+    let mut at = 0;
+    while let Some(&opcode) = bytes.next() {
+        let op = ops[opcode as usize].as_ref().ok_or_else(|| {
+            let pos = bytecode.len() - bytes.len();
+            format!("Illegal opcode 0x{opcode:02x} at offset 0x{pos:04x}.")
+        })?;
+        if op.dedent {
+            if indent > 0 {
+                indent -= 1;
+            } else {
+                below += 1;
+            }
+        }
+        // "\n{pad}{cmd}[{bits}]\t/* {name} */"
+        let room = 1 + 2 * indent + TTX_TEXT;
+        if out.len() < at + room {
+            out.resize((at + room) * 2, 0);
+        }
+        out[at] = b'\n';
+        at = pad(out, at + 1, indent);
+        out[at..at + TTX_TEXT].copy_from_slice(&op.text);
+        at += op.len;
+        if let Some(push) = &op.push {
+            let mut byte = || bytes.next().copied().ok_or("truncated instruction stream");
+            let count = match push.count {
+                Some(count) => count,
+                None => byte()? as usize,
+            };
+            // "{count} value(s) pushed */", then "\n{pad}{values}"
+            let room = LONGEST_INT + PUSHED.len() + 1 + 2 * indent + count * (LONGEST_INT + 1);
+            if out.len() < at + room {
+                out.resize((at + room) * 2, 0);
+            }
+            at = write_int(out, at, count as i32);
+            out[at..at + PUSHED.len()].copy_from_slice(PUSHED);
+            if count == 1 {
+                // " value pushed */"
+                out[at + 6..at + 16].copy_from_slice(&PUSHED[7..]);
+                at += 16;
+            } else {
+                at += 17;
+            }
+            for i in 0..count {
+                let value = if push.words {
+                    i16::from_be_bytes([byte()?, byte()?]) as i32
+                } else {
+                    byte()? as i32
+                };
+                if i == 0 {
+                    out[at] = b'\n';
+                    at = pad(out, at + 1, indent);
+                } else {
+                    out[at] = b' ';
+                    at += 1;
+                }
+                at = write_int(out, at, value);
+            }
+        }
+        if op.indent {
+            if below > 0 {
+                below -= 1;
+            } else {
+                indent += 1;
+            }
+        }
+    }
+    Ok(std::str::from_utf8(&out[..at]).expect("the assembly is ASCII"))
 }
 
 fn assembly(bytecode: &[u8], dialect: Dialect) -> Result<String, Error> {
@@ -270,17 +426,19 @@ fn assembly(bytecode: &[u8], dialect: Dialect) -> Result<String, Error> {
 /// The assembly before extractor's `strip()`: each instruction starts with
 /// a newline.
 fn raw_assembly(bytecode: &[u8], dialect: Dialect) -> Result<String, Error> {
-    // Two spaces per level of indentation.
-    fn pad(asm: &mut String, indent: i32) {
-        for _ in 0..indent.max(0) {
-            asm.push_str("  ");
-        }
+    let mut asm = String::new();
+    match dialect {
+        Dialect::Ttx => asm.push_str(ttx_assembly_into(bytecode, &mut Vec::new())?),
+        Dialect::Vtt => vtt_assembly_into(bytecode, &mut asm)?,
     }
-    let mut asm = String::with_capacity(bytecode.len() * 24);
+    Ok(asm)
+}
+
+/// [`raw_assembly`] in the VTT dialect, appended to `asm`.
+fn vtt_assembly_into(bytecode: &[u8], asm: &mut String) -> Result<(), Error> {
     let mut indent: i32 = 0;
     let mut pos = 0usize;
     let mut args: Vec<i32> = Vec::new();
-    let mut num = itoa::Buffer::new();
     let read_byte = |pos: &mut usize| -> Result<u8, Error> {
         let b = *bytecode.get(*pos).ok_or("truncated instruction stream")?;
         *pos += 1;
@@ -317,77 +475,36 @@ fn raw_assembly(bytecode: &[u8], dialect: Dialect) -> Result<String, Error> {
             arg_bits = 0; // no bits for push instructions
         }
 
-        match dialect {
-            Dialect::Ttx => {
-                // "\n{pad}{cmd}[{bits}]\t/* {name} */", then "\n{pad}{args}"
-                asm.push('\n');
-                pad(&mut asm, indent);
-                asm.push_str(cmd_name);
-                asm.push('[');
-                if arg_bits == 0 {
-                    asm.push(' ');
-                } else {
-                    let value = opcode - op.base;
-                    for i in (0..arg_bits).rev() {
-                        asm.push(if value >> i & 1 == 1 { '1' } else { '0' });
-                    }
-                }
-                asm.push_str("]\t/* ");
-                if is_push {
-                    asm.push_str(num.format(args.len()));
-                    asm.push_str(if args.len() == 1 {
-                        " value pushed */"
-                    } else {
-                        " values pushed */"
-                    });
-                } else {
-                    asm.push_str(op.name);
-                    asm.push_str(" */");
-                }
-                if !args.is_empty() {
-                    asm.push('\n');
-                    pad(&mut asm, indent);
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            asm.push(' ');
-                        }
-                        asm.push_str(num.format(*a));
-                    }
-                }
-            }
-            Dialect::Vtt => {
-                let pad = "  ".repeat(indent.max(0) as usize);
-                let join = |args: &[i32]| -> String {
-                    args.iter()
-                        .map(|a| a.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                if is_push {
-                    asm.push_str(&format!("\n{pad}#PUSH, {}", join(&args)));
-                } else if matches!(cmd_name, "JMPR" | "JROF") {
-                    // extractor checks for a misspelled "JPMR", so JMPR keeps no
-                    // args; JROF gets two placeholders
-                    let args = if cmd_name == "JROF" { "*, *" } else { "" };
-                    asm.push_str("\n#PUSHON");
-                    asm.push_str(&format!("\n{pad}{cmd_name}, {args}"));
-                    asm.push_str("\n#PUSHOFF");
-                } else {
-                    let bits = if arg_bits == 0 {
-                        String::new()
-                    } else {
-                        bitstring_to_mnemonic(cmd_name, &num2binary(opcode - op.base, arg_bits))?
-                    };
-                    asm.push_str(&format!("\n{pad}{cmd_name}[{bits}]\t/* {} */", op.name));
-                }
-            }
+        let pad = "  ".repeat(indent.max(0) as usize);
+        let join = |args: &[i32]| -> String {
+            args.iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if is_push {
+            asm.push_str(&format!("\n{pad}#PUSH, {}", join(&args)));
+        } else if matches!(cmd_name, "JMPR" | "JROF") {
+            // extractor checks for a misspelled "JPMR", so JMPR keeps no
+            // args; JROF gets two placeholders
+            let args = if cmd_name == "JROF" { "*, *" } else { "" };
+            asm.push_str("\n#PUSHON");
+            asm.push_str(&format!("\n{pad}{cmd_name}, {args}"));
+            asm.push_str("\n#PUSHOFF");
+        } else {
+            let bits = if arg_bits == 0 {
+                String::new()
+            } else {
+                bitstring_to_mnemonic(cmd_name, &num2binary(opcode - op.base, arg_bits))?
+            };
+            asm.push_str(&format!("\n{pad}{cmd_name}[{bits}]\t/* {} */", op.name));
         }
 
         if matches!(cmd_name, "ELSE" | "FDEF" | "IF") {
             indent += 1;
         }
     }
-    Ok(asm)
+    Ok(())
 }
 
 fn bitstring_to_mnemonic(cmd_name: &str, bits: &str) -> Result<String, Error> {

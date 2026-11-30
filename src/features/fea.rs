@@ -1,202 +1,146 @@
 //! Port of `FontFeatures.asFeaAST()` (fontFeatures/feaLib) together with the
 //! `asFea()` serialisation of the fontTools.feaLib.ast nodes it builds.
+//!
+//! fontFeatures builds the whole AST and then serialises it. Here each
+//! statement is written as soon as it is known, straight into the one output
+//! string; [`Block`] and [`Top`] reproduce how `asFea` joins and indents the
+//! statements of a block.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, Ref, Routine, Rule, RuleKind, Slot, ValueRecord,
+    Attachment, FeatRef, FontFeatures, G, Ref, Routine, Rule, RuleKind, Slot, Syms, ValueRecord,
     sub_lookup_type,
 };
 use crate::Error;
+use crate::fx::{FxHashMap, FxIndexMap};
 
-const SHIFT: &str = "    ";
+/// The spaces of one level of indentation (feaLib's `SHIFT`).
+const SHIFT: usize = 4;
 
-/// `fontTools.feaLib.ast.fea_keywords`
-const FEA_KEYWORDS: &[&str] = &[
-    "anchor",
-    "anchordef",
-    "anon",
-    "anonymous",
-    "by",
-    "contour",
-    "cursive",
-    "device",
-    "enum",
-    "enumerate",
-    "excludedflt",
-    "exclude_dflt",
-    "feature",
-    "from",
-    "ignore",
-    "ignorebaseglyphs",
-    "ignoreligatures",
-    "ignoremarks",
-    "include",
-    "includedflt",
-    "include_dflt",
-    "language",
-    "languagesystem",
-    "lookup",
-    "lookupflag",
-    "mark",
-    "markattachmenttype",
-    "markclass",
-    "nameid",
-    "null",
-    "parameters",
-    "pos",
-    "position",
-    "required",
-    "righttoleft",
-    "reversesub",
-    "rsub",
-    "script",
-    "sub",
-    "substitute",
-    "subtable",
-    "table",
-    "usemarkfilteringset",
-    "useextension",
-    "valuerecorddef",
-    "base",
-    "gdef",
-    "head",
-    "hhea",
-    "name",
-    "vhea",
-    "vmtx",
-];
+fn pad(out: &mut String, spaces: usize) {
+    const SPACES: &str = "                ";
+    out.push_str(&SPACES[..spaces]);
+}
 
-/// `ast.asFea(glyphname)`: escape glyph names that are keywords.
-fn fea_glyph(g: &str) -> String {
-    if FEA_KEYWORDS.contains(&g.to_lowercase().as_str()) {
-        format!("\\{g}")
-    } else {
-        g.to_string()
+fn int(out: &mut String, value: impl itoa::Integer) {
+    out.push_str(itoa::Buffer::new().format(value));
+}
+
+/// The statements of the file: `"\n".join(statements)`.
+struct Top {
+    first: bool,
+}
+
+impl Top {
+    /// Call before writing each statement.
+    fn statement(&mut self, out: &mut String) {
+        if !self.first {
+            out.push('\n');
+        }
+        self.first = false;
+    }
+}
+
+/// `Block.asFea`: each statement on its own line, indented by `level`
+/// levels, and a line break after the last.
+struct Block {
+    indent: usize,
+    empty: bool,
+}
+
+impl Block {
+    fn new(level: usize) -> Self {
+        Block {
+            indent: level * SHIFT,
+            empty: true,
+        }
+    }
+
+    /// Call before writing each statement.
+    fn statement(&mut self, out: &mut String) {
+        if !self.empty {
+            out.push('\n');
+        }
+        pad(out, self.indent);
+        self.empty = false;
+    }
+
+    fn end(self, out: &mut String) {
+        if self.empty {
+            pad(out, self.indent);
+        }
+        out.push('\n');
     }
 }
 
 /// `GlyphClass(...).asFea()`
-fn glyph_class(glyphs: &[String]) -> String {
-    let names: Vec<String> = glyphs.iter().map(|g| fea_glyph(g)).collect();
-    format!("[{}]", names.join(" "))
+fn glyph_class(out: &mut String, syms: &Syms, glyphs: &[G]) {
+    out.push('[');
+    for (i, &g) in glyphs.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        syms.write(out, g);
+    }
+    out.push(']');
 }
 
-/// `glyphref` of feaLib/Substitution, Chaining and Attachment: a glyph name
-/// for one glyph, an (unsorted) class otherwise.
-fn glyphref(g: &[String]) -> String {
-    if g.len() == 1 {
-        fea_glyph(&g[0])
-    } else {
-        glyph_class(g)
+/// `glyphref` of feaLib/Substitution, Chaining, Attachment and Positioning:
+/// a glyph name for one glyph, a class otherwise. (Positioning sorts the
+/// class; its slots are sorted when the rule is made.)
+fn glyphref(out: &mut String, syms: &Syms, glyphs: &[G]) {
+    match glyphs {
+        [g] => syms.write(out, *g),
+        _ => glyph_class(out, syms, glyphs),
     }
 }
 
-/// `glyphref` of feaLib/Positioning: classes are sorted.
-fn glyphref_sorted(g: &[String]) -> String {
-    if g.len() == 1 {
-        fea_glyph(&g[0])
-    } else {
-        let mut sorted = g.to_vec();
-        sorted.sort();
-        glyph_class(&sorted)
+fn join_refs(out: &mut String, syms: &Syms, slots: &[Slot]) {
+    for (i, slot) in slots.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        glyphref(out, syms, slot.glyphs());
     }
-}
-
-fn join_refs(slots: &[Slot]) -> String {
-    slots
-        .iter()
-        .map(|s| glyphref(s))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// `ast.ValueRecord.asFea()` for a horizontal record without devices.
-fn value_record(vr: &ValueRecord) -> String {
+fn value_record(out: &mut String, vr: &ValueRecord) {
     if !vr.truthy() {
-        return "<NULL>".to_string();
+        out.push_str("<NULL>");
+        return;
     }
     if vr.x_placement.is_none() && vr.y_placement.is_none() && vr.y_advance.is_none() {
         // Format A; xAdvance can't be None here since the record is truthy.
-        return match vr.x_advance {
-            Some(v) => v.to_string(),
-            None => "None".to_string(),
-        };
-    }
-    let z = |v: Option<i32>| v.unwrap_or(0);
-    format!(
-        "<{} {} {} {}>",
-        z(vr.x_placement),
-        z(vr.y_placement),
-        z(vr.x_advance),
-        z(vr.y_advance)
-    )
-}
-
-fn anchor(pos: (i32, i32)) -> String {
-    format!("<anchor {} {}>", pos.0, pos.1)
-}
-
-/// The subset of fontTools.feaLib.ast nodes whose `asFea` depends on the
-/// indent; everything else is pre-rendered text.
-enum Stmt {
-    Text(String),
-    Block(Vec<Stmt>),
-    /// `MarkBasePosStatement` / `MarkMarkPosStatement` with one mark.
-    MarkPos {
-        kind: &'static str,
-        glyphs: String,
-        anchor: String,
-        class: String,
-    },
-    Lookup {
-        name: String,
-        body: Vec<Stmt>,
-    },
-    Feature {
-        name: String,
-        body: Vec<Stmt>,
-    },
-}
-
-impl Stmt {
-    fn fea(&self, indent: &str) -> String {
-        match self {
-            Stmt::Text(t) => t.clone(),
-            Stmt::Block(stmts) => block_fea(stmts, indent),
-            Stmt::MarkPos {
-                kind,
-                glyphs,
-                anchor,
-                class,
-            } => {
-                format!("pos {kind} {glyphs}\n{indent}{SHIFT}{anchor} mark @{class};")
-            }
-            Stmt::Lookup { name, body } => {
-                format!(
-                    "lookup {name} {{\n{}{indent}}} {name};\n",
-                    block_fea(body, indent)
-                )
-            }
-            Stmt::Feature { name, body } => {
-                let name = name.trim();
-                format!(
-                    "{indent}feature {name} {{\n{}{indent}}} {name};\n",
-                    block_fea(body, indent)
-                )
-            }
+        match vr.x_advance {
+            Some(v) => int(out, v),
+            None => out.push_str("None"),
         }
+        return;
     }
+    out.push('<');
+    for (i, v) in [vr.x_placement, vr.y_placement, vr.x_advance, vr.y_advance]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            out.push(' ');
+        }
+        int(out, v.unwrap_or(0));
+    }
+    out.push('>');
 }
 
-/// `Block.asFea`
-fn block_fea(stmts: &[Stmt], indent: &str) -> String {
-    let indent = format!("{indent}{SHIFT}");
-    let parts: Vec<String> = stmts.iter().map(|s| s.fea(&indent)).collect();
-    format!("{indent}{}\n", parts.join(&format!("\n{indent}")))
+fn anchor(out: &mut String, pos: (i32, i32)) {
+    out.push_str("<anchor ");
+    int(out, pos.0);
+    out.push(' ');
+    int(out, pos.1);
+    out.push('>');
 }
 
 /// Python's `str.isspace()` for one character (what `\s` matches).
@@ -206,50 +150,50 @@ fn py_space(c: char) -> bool {
 
 /// `re.search(r"\[\s*\]", fea)`
 fn has_empty_class(s: &str) -> bool {
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        if c == '[' {
-            let mut j = i + 1;
-            while j < chars.len() && py_space(chars[j]) {
-                j += 1;
-            }
-            if j < chars.len() && chars[j] == ']' {
-                return true;
-            }
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        rest = &rest[open + 1..];
+        match rest.trim_start_matches(py_space).chars().next() {
+            Some(']') => return true,
+            _ => continue,
         }
     }
     false
 }
 
-/// `bad_statement_to_comment`
-fn bad_statement_to_comment(s: Stmt) -> Stmt {
-    let fea = s.fea("");
-    if has_empty_class(&fea) {
-        Stmt::Text(format!("# {fea}"))
-    } else {
-        s
-    }
-}
-
 /// `sortByAnchor`: group glyphs by anchor position, in first-seen order.
-fn sort_by_anchor(items: &IndexMap<String, (i32, i32)>) -> IndexMap<(i32, i32), Vec<String>> {
-    let mut groups: IndexMap<(i32, i32), Vec<String>> = IndexMap::new();
-    for (name, pos) in items {
-        groups.entry(*pos).or_default().push(name.clone());
+fn sort_by_anchor(items: &FxIndexMap<G, (i32, i32)>) -> FxIndexMap<(i32, i32), Vec<G>> {
+    let mut groups: FxIndexMap<(i32, i32), Vec<G>> = FxIndexMap::default();
+    for (&glyph, pos) in items {
+        groups.entry(*pos).or_default().push(glyph);
     }
     groups
+}
+
+/// A class of `ff.namedClasses`.
+struct NamedClass {
+    name: String,
+    /// The glyphs, as the class definition lists them.
+    glyphs: Rc<[G]>,
+    /// `@name`, once a rule has used the class in place of its glyphs.
+    reference: Option<G>,
 }
 
 /// State that fontFeatures keeps in `ff.namedClasses`, `ff.scratch`,
 /// `ff.symbols` and the module-global counter of feaLib/Routine.py.
 #[derive(Default)]
 struct FeaState {
-    named_classes: Vec<(String, Vec<String>)>,
-    named_by_sorted: HashMap<Vec<String>, String>,
+    named_classes: Vec<NamedClass>,
+    /// The classes (as indices) by their glyphs, sorted by name.
+    named_by_sorted: HashMap<Vec<G>, usize>,
+    /// The class of each glyph list seen so far, by where the list is. Rules
+    /// share their lists, so most lists have been seen. The list is kept, so
+    /// that nothing else is allocated in its place.
+    named_by_list: FxHashMap<*const G, (Rc<[G]>, usize)>,
     /// `ff.scratch["index"]` (Chaining.gensym)
     scratch_index: usize,
     /// `ff.scratch["mark_classes_done"]`
-    mark_classes_done: HashSet<(String, Vec<String>)>,
+    mark_classes_done: HashSet<(String, Vec<G>)>,
     /// feaLib/Routine.py's global `counter`. It is per process in Python;
     /// extractufo converts one font per call, so it starts at 0 here.
     routine_counter: usize,
@@ -258,35 +202,53 @@ struct FeaState {
 }
 
 impl FeaState {
-    /// `FontFeatures.getNamedClassFor`
-    fn get_named_class_for(&mut self, glyphs: Vec<String>, name: String) -> String {
-        let sorted: Cow<[String]> = if glyphs.is_sorted() {
-            Cow::Borrowed(&glyphs)
-        } else {
-            let mut sorted = glyphs.clone();
-            // equal strings are indistinguishable, so unstable is fine
-            sorted.sort_unstable();
-            Cow::Owned(sorted)
-        };
-        if let Some(k) = self.named_by_sorted.get(sorted.as_ref()) {
-            return k.clone();
+    /// `FontFeatures.getNamedClassFor`: the class with these glyphs, in any
+    /// order. Without one, they become a class with `name()` as its name,
+    /// listing them in this order, or sorted by name for `sort`.
+    fn get_named_class_for(
+        &mut self,
+        syms: &Syms,
+        glyphs: &Rc<[G]>,
+        sort: bool,
+        name: impl FnOnce() -> String,
+    ) -> usize {
+        if let Some((_, class)) = self.named_by_list.get(&glyphs.as_ptr()) {
+            return *class;
         }
-        self.named_by_sorted
-            .insert(sorted.into_owned(), name.clone());
-        self.named_classes.push((name.clone(), glyphs));
-        name
+        let mut sorted = glyphs.to_vec();
+        syms.sort(&mut sorted);
+        let class = match self.named_by_sorted.get(&sorted) {
+            Some(class) => *class,
+            None => {
+                let class = self.named_classes.len();
+                self.named_classes.push(NamedClass {
+                    name: name(),
+                    glyphs: if sort {
+                        sorted.as_slice().into()
+                    } else {
+                        glyphs.clone()
+                    },
+                    reference: None,
+                });
+                self.named_by_sorted.insert(sorted, class);
+                class
+            }
+        };
+        self.named_by_list
+            .insert(glyphs.as_ptr(), (glyphs.clone(), class));
+        class
     }
 
     /// Chaining.gensym
-    fn chain_gensym(&mut self) -> String {
+    fn chain_gensym(&mut self) -> usize {
         self.scratch_index += 1;
-        self.scratch_index.to_string()
+        self.scratch_index
     }
 
     /// feaLib/Routine.gensym
-    fn routine_gensym(&mut self, prefix: &str) -> String {
+    fn routine_gensym(&mut self) -> usize {
         self.routine_counter += 1;
-        format!("{prefix}{}", self.routine_counter)
+        self.routine_counter
     }
 
     /// `FontFeatures.gensym`
@@ -297,15 +259,18 @@ impl FeaState {
     }
 
     /// `replaceLongWithClasses`
-    fn replace_long_with_classes(&mut self, slots: &mut [Slot]) {
+    fn replace_long_with_classes(&mut self, syms: &mut Syms, slots: &mut [Slot]) {
         for slot in slots.iter_mut() {
-            if slot.len() > 5 {
-                // the slot is replaced by the class reference below
-                let mut sorted = std::mem::take(slot);
-                sorted.sort_unstable();
-                let name = format!("class{}", self.chain_gensym());
-                let classname = self.get_named_class_for(sorted, name);
-                *slot = vec![format!("@{classname}")];
+            let Slot::Many(glyphs) = slot else { continue };
+            if glyphs.len() > 5 {
+                // the name is taken even if the glyphs already have a class
+                let n = self.chain_gensym();
+                let class = self.get_named_class_for(syms, glyphs, true, || format!("class{n}"));
+                let class = &mut self.named_classes[class];
+                let reference = *class
+                    .reference
+                    .get_or_insert_with(|| syms.intern(&format!("@{}", class.name)));
+                *slot = Slot::One(reference);
             }
         }
     }
@@ -314,27 +279,43 @@ impl FeaState {
 /// `FontFeatures.partitionRoutine` keyed on `(languages, type(rule),
 /// lookup_type(rule))`, with `replaceRoutineWithSplitList`. Rules made by the
 /// unparser have no languages, so the key reduces to the type and lookup type.
-fn partition_routine(ff: &mut FontFeatures, rid: usize) -> Result<Option<Vec<usize>>, Error> {
+///
+/// `chaining` tells, per routine of the arena, whether it has chaining rules.
+fn partition_routine(
+    ff: &mut FontFeatures,
+    chaining: &mut Vec<bool>,
+    rid: usize,
+) -> Result<Option<Vec<usize>>, Error> {
     if ff.arena[rid].rules.is_empty() {
         return Ok(None);
     }
     let rules = std::mem::take(&mut ff.arena[rid].rules);
-    // The routine without its rules, for the split-off copies.
-    let template = ff.arena[rid].clone();
-    let mut groups: IndexMap<(&'static str, u32), Vec<Rule>> = IndexMap::new();
-    for rule in rules {
-        let key = (rule.type_name(), rule.fea_lookup_type());
-        groups.entry(key).or_default().push(rule);
-    }
-    let mut groups = groups.into_values();
-    ff.arena[rid].rules = groups.next().unwrap();
+    let key = |rule: &Rule| (rule.type_name(), rule.fea_lookup_type(&ff.slots));
+    let first = key(&rules[0]);
     let mut all = vec![rid];
-    for rules in groups {
-        let copy = Routine {
-            rules,
-            ..template.clone()
-        };
-        all.push(ff.new_routine(copy));
+    if rules.iter().all(|rule| key(rule) == first) {
+        // one kind of rule, as in most routines: nothing to split
+        ff.arena[rid].rules = rules;
+    } else {
+        // The routine without its rules, for the split-off copies.
+        let template = ff.arena[rid].clone();
+        let mut groups: IndexMap<(&'static str, u32), Vec<Rule>> = IndexMap::new();
+        for rule in rules {
+            groups.entry(key(&rule)).or_default().push(rule);
+        }
+        let mut groups = groups.into_values();
+        ff.arena[rid].rules = groups.next().unwrap();
+        for rules in groups {
+            let copy = Routine {
+                rules,
+                ..template.clone()
+            };
+            all.push(ff.new_routine(copy));
+        }
+    }
+    chaining.resize(ff.arena.len(), false);
+    for &r in &all {
+        chaining[r] = ff.arena[r].rules[0].is_chaining();
     }
 
     // replaceRoutineWithSplitList
@@ -351,20 +332,22 @@ fn partition_routine(ff: &mut FontFeatures, rid: usize) -> Result<Option<Vec<usi
             name: ff.arena[r].name.clone(),
         })
         .collect();
-    let order = ff.routines.clone();
-    for r in order {
+    for i in 0..ff.routines.len() {
+        let r = ff.routines[i];
+        if !chaining[r] {
+            continue;
+        }
         for rule in ff.arena[r].rules.iter_mut() {
             let RuleKind::Chaining { lookups, .. } = &mut rule.kind else {
                 continue;
             };
-            for list in lookups.iter_mut().flatten() {
-                let mut i = 0;
-                while i < list.len() {
-                    if list[i].routine == rid {
-                        list.splice(i..i + 1, new_refs.iter().cloned());
-                    }
-                    i += 1;
+            let mut i = 0;
+            while i < lookups.len() {
+                if lookups[i].1.routine == rid {
+                    let position = lookups[i].0;
+                    lookups.splice(i..i + 1, new_refs.iter().map(|new| (position, new.clone())));
                 }
+                i += 1;
             }
         }
     }
@@ -403,7 +386,7 @@ fn references_first(ff: &FontFeatures, order: Vec<usize>) -> Vec<usize> {
         }
         for rule in &ff.arena[rid].rules {
             if let RuleKind::Chaining { lookups, .. } = &rule.kind {
-                for r in lookups.iter().flatten().flatten() {
+                for (_, r) in lookups {
                     if present.contains(&r.routine) {
                         visit(ff, r.routine, present, seen, out);
                     }
@@ -442,7 +425,7 @@ fn reorder_and_resolve(ff: &mut FontFeatures) -> Result<Vec<usize>, Error> {
         for rule in &ff.arena[rid].rules {
             match &rule.kind {
                 RuleKind::Chaining { lookups, .. } => {
-                    for r in lookups.iter().flatten().flatten() {
+                    for (_, r) in lookups {
                         referenced.push(r.routine);
                         let ix = *position
                             .get(&r.routine)
@@ -468,33 +451,41 @@ fn reorder_and_resolve(ff: &mut FontFeatures) -> Result<Vec<usize>, Error> {
     Ok(ordering.into_iter().map(|i| ff.routines[i]).collect())
 }
 
-struct Writer<'a> {
-    ff: &'a mut FontFeatures,
+struct Writer<'a, 'n> {
+    ff: &'a mut FontFeatures<'n>,
     st: FeaState,
 }
 
-impl Writer<'_> {
-    /// `Routine.feaPreamble` (with the rules' preambles)
-    fn routine_preamble(&mut self, rid: usize) -> Result<Vec<Stmt>, Error> {
-        let mut pre = Vec::new();
+impl Writer<'_, '_> {
+    /// `Routine.feaPreamble` (with the rules' preambles): writes the mark
+    /// classes of the routine's rules, a statement per rule.
+    fn routine_preamble(
+        &mut self,
+        out: &mut String,
+        top: &mut Top,
+        rid: usize,
+    ) -> Result<(), Error> {
         let mut rules = std::mem::take(&mut self.ff.arena[rid].rules);
         for rule in rules.iter_mut() {
             match &mut rule.kind {
                 RuleKind::Attachment(att) if !att.is_cursive() => {
-                    let mut block = Vec::new();
+                    top.statement(out);
+                    let mut block = Block::new(1);
                     for (pos, glyphs) in sort_by_anchor(&att.marks) {
-                        let key = (att.fullname.clone(), glyphs.clone());
+                        let key = (att.fullname.clone(), glyphs);
                         if !self.st.mark_classes_done.contains(&key) {
-                            block.push(Stmt::Text(format!(
-                                "markClass {} {} @{};",
-                                glyphref(&glyphs),
-                                anchor(pos),
-                                att.fullname
-                            )));
+                            block.statement(out);
+                            out.push_str("markClass ");
+                            glyphref(out, &self.ff.syms, &key.1);
+                            out.push(' ');
+                            anchor(out, pos);
+                            out.push_str(" @");
+                            out.push_str(&att.fullname);
+                            out.push(';');
                             self.st.mark_classes_done.insert(key);
                         }
                     }
-                    pre.push(Stmt::Block(block));
+                    block.end(out);
                 }
                 RuleKind::Chaining {
                     input,
@@ -503,13 +494,17 @@ impl Writer<'_> {
                     lookups,
                     ..
                 } => {
-                    self.st.replace_long_with_classes(input);
-                    self.st.replace_long_with_classes(precontext);
-                    self.st.replace_long_with_classes(postcontext);
-                    for r in lookups.iter_mut().flatten().flatten() {
+                    for slots in [*input, *precontext, *postcontext] {
+                        let FontFeatures {
+                            syms, slots: all, ..
+                        } = &mut *self.ff;
+                        self.st
+                            .replace_long_with_classes(syms, &mut all[slots.range()]);
+                    }
+                    for (_, r) in lookups.iter_mut() {
                         if self.ff.arena[r.routine].name.is_empty() {
                             let name = format!("ChainedRoutine{}", self.st.chain_gensym());
-                            self.ff.arena[r.routine].name = name;
+                            self.ff.arena[r.routine].name = name.into();
                         }
                         if r.name.is_empty() {
                             r.name = self.ff.arena[r.routine].name.clone();
@@ -527,30 +522,51 @@ impl Writer<'_> {
                 .mark_attachment_set
                 .clone()
                 .ok_or("markAttachmentSet is None")?;
-            let name = self.st.routine_gensym("markAttachmentSet");
-            let cls = self.st.get_named_class_for(set, name);
-            self.ff.arena[rid].mark_attachment_set_as_class = Some(cls);
+            let n = self.st.routine_gensym();
+            let name = || format!("markAttachmentSet{n}");
+            let class = self
+                .st
+                .get_named_class_for(&self.ff.syms, &set, false, name);
+            self.ff.arena[rid].mark_attachment_set_as_class = Some(class);
         }
         if flags & 0x10 != 0 {
             let set = self.ff.arena[rid]
                 .mark_filtering_set
                 .clone()
                 .ok_or("markFilteringSet is None")?;
-            let name = self.st.routine_gensym("markFilteringSet");
-            let cls = self.st.get_named_class_for(set, name);
-            self.ff.arena[rid].mark_filtering_set_as_class = Some(cls);
+            let n = self.st.routine_gensym();
+            let name = || format!("markFilteringSet{n}");
+            let class = self
+                .st
+                .get_named_class_for(&self.ff.syms, &set, false, name);
+            self.ff.arena[rid].mark_filtering_set_as_class = Some(class);
         }
-        Ok(pre)
+        Ok(())
     }
 
-    /// `Routine.asFeaAST`
-    fn routine_ast(&self, rid: usize) -> Result<Stmt, Error> {
+    /// `Routine.asFeaAST`, serialised: a lookup block, or only its
+    /// statements for a routine without a name.
+    fn routine(&self, out: &mut String, rid: usize) -> Result<(), Error> {
         let routine = &self.ff.arena[rid];
-        let mut body = Vec::new();
-        body.push(Stmt::Text(lookupflag(routine)));
-        body.push(Stmt::Text(";".to_string()));
+        let named = !routine.name.is_empty();
+        if named {
+            out.push_str("lookup ");
+            out.push_str(&routine.name);
+            out.push_str(" {\n");
+        }
+        let mut block = Block::new(1);
+        block.statement(out);
+        self.lookupflag(out, routine);
+        block.statement(out);
+        out.push(';');
+        let source = |out: &mut String, block: &mut Block, address: &str| {
+            block.statement(out);
+            out.push_str("# Original source: ");
+            out.push_str(address);
+            out.push(' ');
+        };
         if let Some(address) = &routine.address {
-            body.push(Stmt::Text(format!("# Original source: {address} ")));
+            source(out, &mut block, address);
         }
         // A routine address is a tuple, never equal to a rule's int address.
         let mut lastaddress: Option<usize> = None;
@@ -559,67 +575,86 @@ impl Writer<'_> {
                 && a != 0
                 && Some(a) != lastaddress
             {
-                body.push(Stmt::Text(format!("# Original source: {a} ")));
+                source(out, &mut block, itoa::Buffer::new().format(a));
                 lastaddress = Some(a);
             }
             if let RuleKind::Chaining {
                 note: Some(note), ..
             } = &rule.kind
             {
-                let lines: Vec<String> = note.split('\n').map(|n| format!("# {n}")).collect();
-                body.push(Stmt::Text(lines.join("\n")));
+                block.statement(out);
+                for (i, line) in note.split('\n').enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    out.push_str("# ");
+                    out.push_str(line);
+                }
             }
-            body.push(bad_statement_to_comment(self.rule_ast(rule)?));
+            block.statement(out);
+            // `bad_statement_to_comment`: a statement with an empty glyph
+            // class becomes a comment, of the statement as it is at the top
+            // level. Its indentation makes no difference to the test.
+            let start = out.len();
+            self.rule(out, rule, 1)?;
+            if has_empty_class(&out[start..]) {
+                out.truncate(start);
+                out.push_str("# ");
+                self.rule(out, rule, 0)?;
+            }
         }
-        if routine.name.is_empty() {
-            Ok(Stmt::Block(body))
-        } else {
-            Ok(Stmt::Lookup {
-                name: routine.name.clone(),
-                body,
-            })
+        block.end(out);
+        if named {
+            out.push_str("} ");
+            out.push_str(&routine.name);
+            out.push_str(";\n");
         }
+        Ok(())
     }
 
-    /// `Rule.asFeaAST`
-    fn rule_ast(&self, rule: &Rule) -> Result<Stmt, Error> {
+    /// `Rule.asFeaAST`, serialised as a statement of a block that is at
+    /// `level` levels of indentation.
+    fn rule(&self, out: &mut String, rule: &Rule, level: usize) -> Result<(), Error> {
+        let syms = &self.ff.syms;
         match &rule.kind {
-            RuleKind::Substitution { .. } => substitution_ast(rule),
+            RuleKind::Substitution { .. } => self.substitution(out, rule),
             RuleKind::Positioning {
                 glyphs,
                 valuerecords,
             } => {
-                let refs: Vec<String> = glyphs.iter().map(|g| glyphref_sorted(g)).collect();
-                if glyphs.len() == 1 {
+                out.push_str("pos ");
+                match self.ff.slots(*glyphs) {
                     // SinglePosStatement without context
-                    Ok(Stmt::Text(format!(
-                        "pos {} {};",
-                        refs[0],
-                        value_record(&valuerecords[0])
-                    )))
-                } else if glyphs.len() == 2 {
-                    // PairPosStatement
-                    if valuerecords[1].truthy() {
-                        Ok(Stmt::Text(format!(
-                            "pos {} {} {} {};",
-                            refs[0],
-                            value_record(&valuerecords[0]),
-                            refs[1],
-                            value_record(&valuerecords[1])
-                        )))
-                    } else {
-                        Ok(Stmt::Text(format!(
-                            "pos {} {} {};",
-                            refs[0],
-                            refs[1],
-                            value_record(&valuerecords[0])
-                        )))
+                    [glyphs] => {
+                        glyphref(out, syms, glyphs.glyphs());
+                        out.push(' ');
+                        value_record(out, &valuerecords[0]);
                     }
-                } else {
-                    Err("positioning rule with more than two glyphs".into())
+                    // PairPosStatement
+                    [first, second] => {
+                        glyphref(out, syms, first.glyphs());
+                        out.push(' ');
+                        if valuerecords[1].truthy() {
+                            value_record(out, &valuerecords[0]);
+                            out.push(' ');
+                            glyphref(out, syms, second.glyphs());
+                            out.push(' ');
+                            value_record(out, &valuerecords[1]);
+                        } else {
+                            glyphref(out, syms, second.glyphs());
+                            out.push(' ');
+                            value_record(out, &valuerecords[0]);
+                        }
+                    }
+                    _ => return Err("positioning rule with more than two glyphs".into()),
                 }
+                out.push(';');
+                Ok(())
             }
-            RuleKind::Attachment(att) => self.attachment_ast(att),
+            RuleKind::Attachment(att) => {
+                self.attachment(out, att, level);
+                Ok(())
+            }
             RuleKind::Chaining {
                 input,
                 precontext,
@@ -628,217 +663,224 @@ impl Writer<'_> {
                 gpos,
                 ..
             } => {
-                let verb = if *gpos { "pos" } else { "sub" };
-                if lookups.iter().any(|l| l.is_some()) {
-                    // ChainContextSubstStatement / ChainContextPosStatement
-                    let mut marked = String::new();
-                    for (i, g) in input.iter().enumerate() {
-                        marked += &glyphref(g);
-                        marked += "'";
-                        if let Some(Some(list)) = lookups.get(i) {
-                            for lu in list {
-                                marked += " lookup ";
-                                marked += &lu.name;
-                            }
-                        }
-                        if i + 1 < input.len() {
-                            marked += " ";
-                        }
-                    }
-                    let res = with_context(precontext, &marked, postcontext);
-                    Ok(Stmt::Text(format!("{verb} {res};")))
-                } else {
-                    // IgnoreSubstStatement, or IgnorePosStatement in a GPOS
-                    // lookup, where fontFeatures writes "ignore sub" too
-                    let marked: Vec<String> =
-                        input.iter().map(|g| format!("{}'", glyphref(g))).collect();
-                    let res = with_context(precontext, &marked.join(" "), postcontext);
-                    Ok(Stmt::Text(format!("ignore {verb} {res};")))
+                // ChainContextSubstStatement / ChainContextPosStatement, or
+                // without lookups IgnoreSubstStatement / IgnorePosStatement
+                // (in a GPOS lookup fontFeatures writes "ignore sub" too)
+                if lookups.is_empty() {
+                    out.push_str("ignore ");
                 }
+                out.push_str(if *gpos { "pos " } else { "sub " });
+                let precontext = self.ff.slots(*precontext);
+                if !precontext.is_empty() {
+                    join_refs(out, syms, precontext);
+                    out.push(' ');
+                }
+                let mut lookups = lookups.iter().peekable();
+                for (i, slot) in self.ff.slots(*input).iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    glyphref(out, syms, slot.glyphs());
+                    out.push('\'');
+                    while let Some((_, lookup)) =
+                        lookups.next_if(|(position, _)| *position as usize == i)
+                    {
+                        out.push_str(" lookup ");
+                        out.push_str(&lookup.name);
+                    }
+                }
+                let postcontext = self.ff.slots(*postcontext);
+                if !postcontext.is_empty() {
+                    out.push(' ');
+                    join_refs(out, syms, postcontext);
+                }
+                out.push(';');
+                Ok(())
             }
         }
     }
 
-    /// `Attachment.asFeaAST`
-    fn attachment_ast(&self, att: &Attachment) -> Result<Stmt, Error> {
-        let mut block = Vec::new();
-        if !att.is_cursive() && att.marks.is_empty() {
-            // a mark class without marks: its mark class is never defined
-            // (no markClass statement), so referencing it can't compile
-            return Ok(Stmt::Block(block));
-        }
+    /// `Attachment.asFeaAST`, serialised: a block of statements.
+    fn attachment(&self, out: &mut String, att: &Attachment, level: usize) {
+        let syms = &self.ff.syms;
+        let mut block = Block::new(level + 1);
         if att.is_cursive() {
             // Python iterates `set(bases) | set(marks)`, whose order depends
             // on PYTHONHASHSEED; entries then exits-only glyphs are used here.
-            let mut glyphs: Vec<&String> = att.bases.keys().collect();
-            for g in att.marks.keys() {
-                if !att.bases.contains_key(g) {
-                    glyphs.push(g);
+            let exits_only = att.marks.keys().filter(|g| !att.bases.contains_key(*g));
+            for g in att.bases.keys().chain(exits_only) {
+                block.statement(out);
+                out.push_str("pos cursive ");
+                syms.write(out, *g);
+                for side in [&att.bases, &att.marks] {
+                    out.push(' ');
+                    match side.get(g) {
+                        Some(pos) => anchor(out, *pos),
+                        None => out.push_str("<anchor NULL>"),
+                    }
                 }
+                out.push(';');
             }
-            for g in glyphs {
-                let entry = att
-                    .bases
-                    .get(g)
-                    .map(|p| anchor(*p))
-                    .unwrap_or_else(|| "<anchor NULL>".into());
-                let exit = att
-                    .marks
-                    .get(g)
-                    .map(|p| anchor(*p))
-                    .unwrap_or_else(|| "<anchor NULL>".into());
-                block.push(Stmt::Text(format!(
-                    "pos cursive {} {} {};",
-                    glyphref(std::slice::from_ref(g)),
-                    entry,
-                    exit
-                )));
-            }
-        } else {
+        } else if !att.marks.is_empty() {
+            // (a mark class without marks is never defined, as there is no
+            // markClass statement for it, so referencing it can't compile)
             for (pos, glyphs) in sort_by_anchor(&att.bases) {
+                // MarkBasePosStatement / MarkMarkPosStatement with one mark.
                 // The lookup type decides, not the base glyph's GDEF class:
                 // fontFeatures writes `pos mark` for a mark glyph in a
                 // mark-to-base lookup, which FEA can't mix with `pos base`.
-                let kind = if att.force_markmark { "mark" } else { "base" };
-                block.push(Stmt::MarkPos {
-                    kind,
-                    glyphs: glyphref(&glyphs),
-                    anchor: anchor(pos),
-                    class: att.fullname.clone(),
+                block.statement(out);
+                out.push_str(if att.force_markmark {
+                    "pos mark "
+                } else {
+                    "pos base "
                 });
+                glyphref(out, syms, &glyphs);
+                out.push('\n');
+                pad(out, (level + 2) * SHIFT);
+                anchor(out, pos);
+                out.push_str(" mark @");
+                out.push_str(&att.fullname);
+                out.push(';');
             }
         }
-        Ok(Stmt::Block(block))
+        block.end(out);
     }
-}
 
-/// The glyphs of a contextual statement: the precontext, the already
-/// rendered marked glyphs (`glyph'`), and the postcontext.
-fn with_context(precontext: &[Slot], marked: &str, postcontext: &[Slot]) -> String {
-    let mut res = String::new();
-    if !precontext.is_empty() {
-        res += &join_refs(precontext);
-        res += " ";
-    }
-    res += marked;
-    if !postcontext.is_empty() {
-        res += " ";
-        res += &join_refs(postcontext);
-    }
-    res
-}
-
-/// `LookupFlagStatement.asFea`
-fn lookupflag(routine: &Routine) -> String {
-    let mut res: Vec<String> = Vec::new();
-    let names = [
-        "RightToLeft",
-        "IgnoreBaseGlyphs",
-        "IgnoreLigatures",
-        "IgnoreMarks",
-    ];
-    for (i, name) in names.iter().enumerate() {
-        if routine.flags & (1 << i) != 0 {
-            res.push(name.to_string());
+    /// `LookupFlagStatement.asFea`
+    fn lookupflag(&self, out: &mut String, routine: &Routine) {
+        out.push_str("lookupflag");
+        let start = out.len();
+        let names = [
+            "RightToLeft",
+            "IgnoreBaseGlyphs",
+            "IgnoreLigatures",
+            "IgnoreMarks",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            if routine.flags & (1 << i) != 0 {
+                out.push(' ');
+                out.push_str(name);
+            }
         }
-    }
-    if routine.flags & 0xFF00 != 0
-        && let Some(c) = &routine.mark_attachment_set_as_class
-    {
-        res.push(format!("MarkAttachmentType @{c}"));
-    }
-    if routine.flags & 0x10 != 0
-        && let Some(c) = &routine.mark_filtering_set_as_class
-    {
-        res.push(format!("UseMarkFilteringSet @{c}"));
-    }
-    if res.is_empty() {
-        res.push("0".to_string());
-    }
-    format!("lookupflag {};", res.join(" "))
-}
-
-/// `Substitution.asFeaAST` for the shapes the unparser produces.
-fn substitution_ast(rule: &Rule) -> Result<Stmt, Error> {
-    let RuleKind::Substitution {
-        input,
-        replacement,
-        precontext,
-        postcontext,
-        ..
-    } = &rule.kind
-    else {
-        unreachable!()
-    };
-    let lut = sub_lookup_type(rule);
-    let has_context = !precontext.is_empty() || !postcontext.is_empty();
-    // The "glyph(s)'" part of a statement, with context if any.
-    let target = |glyphs: Vec<String>| -> String {
-        if has_context {
-            let marked: Vec<String> = glyphs.iter().map(|g| format!("{g}'")).collect();
-            with_context(precontext, &marked.join(" "), postcontext)
-        } else {
-            glyphs.join(" ")
+        if routine.flags & 0xFF00 != 0
+            && let Some(class) = routine.mark_attachment_set_as_class
+        {
+            out.push_str(" MarkAttachmentType @");
+            out.push_str(&self.st.named_classes[class].name);
         }
-    };
-    let Some(lut) = lut else {
-        return Ok(Stmt::Text(String::new()));
-    };
-    if replacement.is_empty() {
-        // MultipleSubstStatement deleting the glyph
-        return Ok(Stmt::Text(format!(
-            "sub {} by NULL;",
-            target(vec![glyphref(&input[0])])
-        )));
+        if routine.flags & 0x10 != 0
+            && let Some(class) = routine.mark_filtering_set_as_class
+        {
+            out.push_str(" UseMarkFilteringSet @");
+            out.push_str(&self.st.named_classes[class].name);
+        }
+        if out.len() == start {
+            out.push_str(" 0");
+        }
+        out.push(';');
     }
-    match lut {
-        1 => {
+
+    /// `Substitution.asFeaAST` for the shapes the unparser produces,
+    /// serialised.
+    fn substitution(&self, out: &mut String, rule: &Rule) -> Result<(), Error> {
+        let RuleKind::Substitution {
+            input,
+            replacement,
+            precontext,
+            postcontext,
+            ..
+        } = &rule.kind
+        else {
+            unreachable!()
+        };
+        let syms = &self.ff.syms;
+        let Some(lut) = sub_lookup_type(rule, &self.ff.slots) else {
+            return Ok(());
+        };
+        let input = self.ff.slots(*input);
+        let replacement = self.ff.slots(*replacement);
+        let precontext = self.ff.slots(*precontext);
+        let postcontext = self.ff.slots(*postcontext);
+        // The "glyph(s)'" part of a statement, with context if any.
+        let target = |out: &mut String, glyphs: &[Slot]| {
+            if precontext.is_empty() && postcontext.is_empty() {
+                join_refs(out, syms, glyphs);
+                return;
+            }
+            if !precontext.is_empty() {
+                join_refs(out, syms, precontext);
+                out.push(' ');
+            }
+            for (i, slot) in glyphs.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                glyphref(out, syms, slot.glyphs());
+                out.push('\'');
+            }
+            if !postcontext.is_empty() {
+                out.push(' ');
+                join_refs(out, syms, postcontext);
+            }
+        };
+        if replacement.is_empty() {
+            // MultipleSubstStatement deleting the glyph
+            out.push_str("sub ");
+            target(out, &input[..1]);
+            out.push_str(" by NULL;");
+            return Ok(());
+        }
+        match lut {
             // SingleSubstStatement
-            let glyphs: Vec<String> = input.iter().map(|g| glyphref(g)).collect();
-            Ok(Stmt::Text(format!(
-                "sub {} by {};",
-                target(glyphs),
-                join_refs(replacement)
-            )))
-        }
-        2 => {
+            1 => {
+                out.push_str("sub ");
+                target(out, input);
+                out.push_str(" by ");
+                join_refs(out, syms, replacement);
+            }
             // is_paired() is false: every input slot has a single glyph.
-            Ok(Stmt::Text(format!(
-                "sub {} by {};",
-                target(vec![glyphref(&input[0])]),
-                join_refs(replacement)
-            )))
-        }
-        3 => Ok(Stmt::Text(format!(
-            "sub {} from {};",
-            target(vec![glyphref(&input[0])]),
-            glyph_class(&replacement[0])
-        ))),
-        4 => {
+            2 => {
+                out.push_str("sub ");
+                target(out, &input[..1]);
+                out.push_str(" by ");
+                join_refs(out, syms, replacement);
+            }
+            3 => {
+                out.push_str("sub ");
+                target(out, &input[..1]);
+                out.push_str(" from ");
+                glyph_class(out, syms, replacement[0].glyphs());
+            }
             // has_classes() is false: every slot has a single glyph.
-            let glyphs: Vec<String> = input.iter().map(|g| glyphref(g)).collect();
-            Ok(Stmt::Text(format!(
-                "sub {} by {};",
-                target(glyphs),
-                glyphref(&replacement[0])
-            )))
-        }
-        8 => {
+            4 => {
+                out.push_str("sub ");
+                target(out, input);
+                out.push_str(" by ");
+                glyphref(out, syms, replacement[0].glyphs());
+            }
             // ReverseChainSingleSubstStatement
-            let glyphs: Vec<String> = input.iter().map(|g| glyphref(g)).collect();
-            Ok(Stmt::Text(format!(
-                "rsub {} by {};",
-                target(glyphs),
-                glyphref(&replacement[0])
-            )))
+            8 => {
+                out.push_str("rsub ");
+                target(out, input);
+                out.push_str(" by ");
+                glyphref(out, syms, replacement[0].glyphs());
+            }
+            other => {
+                return Err(
+                    format!("cannot express GSUB lookup type {other} as a substitution").into(),
+                );
+            }
         }
-        other => Err(format!("cannot express GSUB lookup type {other} as a substitution").into()),
+        out.push(';');
+        Ok(())
     }
 }
 
 /// `FontFeatures.asFea()` (`asFeaAST(do_gdef=True).asFea()`).
 pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
-    let mut statements: Vec<Stmt> = Vec::new();
+    let mut out = String::new();
+    let mut top = Top { first: true };
 
     // add_language_system_statements / hoist_languages
     let mut scripts: IndexMap<String, Vec<String>> = IndexMap::new();
@@ -867,30 +909,43 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
     if count >= 2 {
         for (s, langs) in &scripts {
             for l in langs {
-                statements.push(Stmt::Text(format!("languagesystem {} {};", s, l.trim())));
+                top.statement(&mut out);
+                out.push_str("languagesystem ");
+                out.push_str(s);
+                out.push(' ');
+                out.push_str(l.trim());
+                out.push(';');
             }
         }
     }
 
     // add_gdef: the unparser never fills ff.glyphclasses.
-    statements.push(Stmt::Text(
-        "table GDEF {\n    GlyphClassDef [], [], [], [];\n} GDEF;\n".to_string(),
-    ));
+    top.statement(&mut out);
+    out.push_str("table GDEF {\n    GlyphClassDef [], [], [], [];\n} GDEF;\n");
 
     // Partition routines by rule type.
+    let mut chaining: Vec<bool> = ff
+        .arena
+        .iter()
+        .map(|routine| routine.rules.iter().any(|rule| rule.is_chaining()))
+        .collect();
     for fi in 0..ff.features.len() {
         let mut i = 0;
         while i < ff.features[fi].len() {
             let rid = ff.features[fi][i].routine;
-            if let Some(parts) = partition_routine(ff, rid)?
+            if let Some(parts) = partition_routine(ff, &mut chaining, rid)?
                 && !ff.arena[rid].name.is_empty()
                 && parts.len() > 1
             {
                 for p in parts {
                     let rule = &ff.arena[p].rules[0];
-                    let suffix =
-                        format!("DFLT_dflt_{}_{}", rule.type_name(), rule.fea_lookup_type());
-                    ff.arena[p].name.push_str(&suffix);
+                    let name = format!(
+                        "{}DFLT_dflt_{}_{}",
+                        ff.arena[p].name,
+                        rule.type_name(),
+                        rule.fea_lookup_type(&ff.slots)
+                    );
+                    ff.arena[p].name = name.into();
                 }
             }
             i += 1;
@@ -934,23 +989,27 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
     // Preamble
     for &rid in &new_routines {
         if w.ff.arena[rid].name.is_empty() && w.ff.arena[rid].usecount != 1 {
-            w.ff.arena[rid].name = w.st.ff_gensym("Routine_");
+            w.ff.arena[rid].name = w.st.ff_gensym("Routine_").into();
         }
-        let pre = w.routine_preamble(rid)?;
-        if !w.ff.arena[rid].rules.is_empty() {
-            statements.extend(pre);
-        }
+        w.routine_preamble(&mut out, &mut top, rid)?;
     }
 
-    for (name, glyphs) in &w.st.named_classes {
-        statements.push(Stmt::Text(format!("@{name} = {};", glyph_class(glyphs))));
+    for class in &w.st.named_classes {
+        top.statement(&mut out);
+        out.push('@');
+        out.push_str(&class.name);
+        out.push_str(" = ");
+        glyph_class(&mut out, &w.ff.syms, &class.glyphs);
+        out.push(';');
     }
 
-    statements.push(Stmt::Text(String::new()));
+    // an empty statement
+    top.statement(&mut out);
 
     for &rid in &new_routines {
         if !w.ff.arena[rid].rules.is_empty() {
-            statements.push(w.routine_ast(rid)?);
+            top.statement(&mut out);
+            w.routine(&mut out, rid)?;
         }
     }
 
@@ -959,28 +1018,44 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
             if w.ff.arena[r.routine].rules.is_empty() {
                 continue; // no lookup block was written for it
             }
-            let mut body = Vec::new();
+            let name = &w.ff.arena[r.routine].name;
+            if name.is_empty() {
+                return Err("a feature references an unnamed routine".into());
+            }
             // FEA allows no script or language statements in aalt and size
             let languages = r
                 .languages
                 .first()
                 .filter(|_| !matches!(tag.as_str(), "aalt" | "size"));
+            let tag = tag.trim();
+            top.statement(&mut out);
+            out.push_str("feature ");
+            out.push_str(tag);
+            out.push_str(" {\n");
+            let mut body = Block::new(1);
             if let Some((script, lang)) = languages {
-                body.push(Stmt::Text(format!("script {};", script.trim())));
-                body.push(Stmt::Text(format!("language {};", lang.trim())));
+                body.statement(&mut out);
+                out.push_str("script ");
+                out.push_str(script.trim());
+                out.push(';');
+                body.statement(&mut out);
+                out.push_str("language ");
+                out.push_str(lang.trim());
+                out.push(';');
             }
-            let name = &w.ff.arena[r.routine].name;
-            if name.is_empty() {
-                return Err("a feature references an unnamed routine".into());
-            }
-            body.push(Stmt::Block(vec![Stmt::Text(format!("lookup {name};"))]));
-            statements.push(Stmt::Feature {
-                name: tag.clone(),
-                body,
-            });
+            body.statement(&mut out);
+            let mut lookups = Block::new(2);
+            lookups.statement(&mut out);
+            out.push_str("lookup ");
+            out.push_str(name);
+            out.push(';');
+            lookups.end(&mut out);
+            body.end(&mut out);
+            out.push_str("} ");
+            out.push_str(tag);
+            out.push_str(";\n");
         }
     }
 
-    let parts: Vec<String> = statements.iter().map(|s| s.fea("")).collect();
-    Ok(parts.join("\n"))
+    Ok(out)
 }

@@ -4,11 +4,81 @@
 //! Python object identity is modelled with indices: routines live in an
 //! arena (`FontFeatures::arena`) and `FontFeatures::routines` is the ordered
 //! list of arena indices that Python keeps in `ff.routines`.
+//!
+//! fontFeatures works on glyph names. Here a glyph is a number ([`G`]) that
+//! [`Syms`] turns back into its name, so that classes of thousands of glyphs
+//! are compared, hashed, sorted and shared without touching a string.
+
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-/// One glyph-stream position: a list of glyph names.
-pub type Slot = Vec<String>;
+use crate::fx::FxIndexMap;
+use crate::names::GlyphOrder;
+pub(crate) use crate::syms::{G, Syms};
+
+/// One glyph-stream position: a list of glyphs. Lists are shared: a class of
+/// a contextual lookup is one list, however many rules use it.
+#[derive(Clone, Debug)]
+pub enum Slot {
+    One(G),
+    Many(Rc<[G]>),
+}
+
+impl Slot {
+    pub fn new(glyphs: Vec<G>) -> Slot {
+        match glyphs[..] {
+            [g] => Slot::One(g),
+            _ => Slot::Many(glyphs.into()),
+        }
+    }
+
+    pub fn shared(glyphs: &Rc<[G]>) -> Slot {
+        match glyphs[..] {
+            [g] => Slot::One(g),
+            _ => Slot::Many(glyphs.clone()),
+        }
+    }
+
+    pub fn glyphs(&self) -> &[G] {
+        match self {
+            Slot::One(g) => std::slice::from_ref(g),
+            Slot::Many(glyphs) => glyphs,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Slot::One(_) => 1,
+            Slot::Many(glyphs) => glyphs.len(),
+        }
+    }
+}
+
+/// A sequence of slots: a range of [`FontFeatures::slots`]. Rules number in
+/// the hundreds of thousands, so their slots are not allocated one by one.
+#[derive(Clone, Copy, Debug)]
+pub struct Slots {
+    start: u32,
+    len: u32,
+}
+
+impl Slots {
+    /// No slots.
+    pub const NONE: Slots = Slots { start: 0, len: 0 };
+
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
+}
 
 /// A `(script, language)` pair.
 pub type LangPair = (String, String);
@@ -19,7 +89,7 @@ pub type LangPair = (String, String);
 #[derive(Clone, Debug)]
 pub struct Ref {
     pub routine: usize,
-    pub name: String,
+    pub name: Rc<str>,
 }
 
 /// `fontFeatures.RoutineReference` as stored in `ff.features`.
@@ -53,8 +123,8 @@ impl ValueRecord {
 pub struct Attachment {
     pub base_name: String,
     pub fullname: String,
-    pub bases: IndexMap<String, (i32, i32)>,
-    pub marks: IndexMap<String, (i32, i32)>,
+    pub bases: FxIndexMap<G, (i32, i32)>,
+    pub marks: FxIndexMap<G, (i32, i32)>,
     pub force_markmark: bool,
 }
 
@@ -67,24 +137,29 @@ impl Attachment {
 #[derive(Clone, Debug)]
 pub enum RuleKind {
     Substitution {
-        input: Vec<Slot>,
-        replacement: Vec<Slot>,
-        precontext: Vec<Slot>,
-        postcontext: Vec<Slot>,
+        input: Slots,
+        replacement: Slots,
+        precontext: Slots,
+        postcontext: Slots,
         reverse: bool,
         force_alt: bool,
     },
+    /// One or two glyph slots, each with its value record. The slots are
+    /// sorted by name, as `asFea` writes them.
     Positioning {
-        glyphs: Vec<Slot>,
-        valuerecords: Vec<ValueRecord>,
+        glyphs: Slots,
+        valuerecords: [ValueRecord; 2],
     },
-    Attachment(Attachment),
+    Attachment(Box<Attachment>),
     Chaining {
-        input: Vec<Slot>,
-        precontext: Vec<Slot>,
-        postcontext: Vec<Slot>,
-        lookups: Vec<Option<Vec<Ref>>>,
-        note: Option<String>,
+        input: Slots,
+        precontext: Slots,
+        postcontext: Slots,
+        /// The lookups the rule calls, each with the input position it is
+        /// called at, in the order of the positions. fontFeatures has a list
+        /// of lookups, or `None`, per input position.
+        lookups: Vec<(u32, Ref)>,
+        note: Option<Box<str>>,
         /// Whether the rule comes from GPOS, which decides `pos` or `sub`.
         /// fontFeatures takes the stage from the first lookup the rule
         /// calls, which an `ignore` rule hasn't, and which is unknown for a
@@ -116,10 +191,10 @@ impl Rule {
     }
 
     /// `fontFeatures.feaLib.Routine.lookup_type`
-    pub fn fea_lookup_type(&self) -> u32 {
+    pub fn fea_lookup_type(&self, slots: &[Slot]) -> u32 {
         match &self.kind {
-            RuleKind::Substitution { .. } => sub_lookup_type(self).unwrap_or(0),
-            RuleKind::Positioning { glyphs, .. } => pos_lookup_type(glyphs),
+            RuleKind::Substitution { .. } => sub_lookup_type(self, slots).unwrap_or(0),
+            RuleKind::Positioning { glyphs, .. } => pos_lookup_type(*glyphs),
             RuleKind::Attachment(a) => a.is_cursive() as u32,
             RuleKind::Chaining { .. } => 1,
         }
@@ -129,7 +204,7 @@ impl Rule {
 /// `fontFeatures.ttLib.Substitution.lookup_type`. The unparser never
 /// produces substitutions with chained lookups, and its only rules with
 /// context are reverse ones, so `forFea` makes no difference here.
-pub fn sub_lookup_type(rule: &Rule) -> Option<u32> {
+pub fn sub_lookup_type(rule: &Rule, slots: &[Slot]) -> Option<u32> {
     let RuleKind::Substitution {
         input,
         replacement,
@@ -151,7 +226,8 @@ pub fn sub_lookup_type(rule: &Rule) -> Option<u32> {
         return Some(6);
     }
     if input.len() == 1 && replacement.len() == 1 {
-        if *force_alt || (input[0].len() == 1 && replacement[0].len() > 1) {
+        let first = |s: Slots| slots[s.range()][0].len();
+        if *force_alt || (first(*input) == 1 && first(*replacement) > 1) {
             return Some(3);
         }
         return Some(1);
@@ -170,7 +246,7 @@ pub fn sub_lookup_type(rule: &Rule) -> Option<u32> {
 
 /// `fontFeatures.ttLib.Positioning.lookup_type` (the unparser never adds
 /// context to positioning rules).
-pub fn pos_lookup_type(glyphs: &[Slot]) -> u32 {
+pub fn pos_lookup_type(glyphs: Slots) -> u32 {
     match glyphs.len() {
         1 => 1,
         2 => 2,
@@ -180,22 +256,26 @@ pub fn pos_lookup_type(glyphs: &[Slot]) -> u32 {
 
 #[derive(Clone, Debug, Default)]
 pub struct Routine {
-    pub name: String,
+    pub name: Rc<str>,
     pub rules: Vec<Rule>,
     pub flags: u16,
     pub languages: Vec<LangPair>,
-    pub mark_filtering_set: Option<Vec<String>>,
-    pub mark_attachment_set: Option<Vec<String>>,
+    pub mark_filtering_set: Option<Rc<[G]>>,
+    pub mark_attachment_set: Option<Rc<[G]>>,
     pub usecount: i64,
-    pub mark_filtering_set_as_class: Option<String>,
-    pub mark_attachment_set_as_class: Option<String>,
+    /// The named classes (by index) that stand for the two sets in the
+    /// routine's `lookupflag` statement.
+    pub mark_filtering_set_as_class: Option<usize>,
+    pub mark_attachment_set_as_class: Option<usize>,
     /// `routine.address` from the font's `Debg` table, already joined as
     /// `" ".join(str(x) for x in address)`.
     pub address: Option<String>,
 }
 
-#[derive(Debug, Default)]
-pub struct FontFeatures {
+pub struct FontFeatures<'a> {
+    pub syms: Syms<'a>,
+    /// The slots of every rule; see [`Slots`].
+    pub slots: Vec<Slot>,
     /// Every routine ever created.
     pub arena: Vec<Routine>,
     /// `ff.routines`: arena indices, in order.
@@ -204,38 +284,66 @@ pub struct FontFeatures {
     pub features: IndexMap<String, Vec<FeatRef>>,
 }
 
-impl FontFeatures {
+impl<'a> FontFeatures<'a> {
+    pub fn new(order: &'a GlyphOrder) -> Self {
+        FontFeatures {
+            syms: Syms::new(order),
+            slots: Vec::new(),
+            arena: Vec::new(),
+            routines: Vec::new(),
+            features: IndexMap::new(),
+        }
+    }
+
+    /// Where the next slots go; [`FontFeatures::since`] makes a sequence of
+    /// the slots pushed after it.
+    pub fn mark(&self) -> u32 {
+        self.slots.len() as u32
+    }
+
+    pub fn since(&self, start: u32) -> Slots {
+        Slots {
+            start,
+            len: self.slots.len() as u32 - start,
+        }
+    }
+
+    pub fn slots(&self, slots: Slots) -> &[Slot] {
+        &self.slots[slots.range()]
+    }
+
+    pub fn slots_mut(&mut self, slots: Slots) -> &mut [Slot] {
+        &mut self.slots[slots.range()]
+    }
+
     pub fn new_routine(&mut self, routine: Routine) -> usize {
         self.arena.push(routine);
         self.arena.len() - 1
     }
 
     pub fn feature_mut(&mut self, tag: &str) -> &mut Vec<FeatRef> {
-        self.features.entry(tag.to_string()).or_default()
+        if !self.features.contains_key(tag) {
+            self.features.insert(tag.to_string(), Vec::new());
+        }
+        &mut self.features[tag]
     }
 
     /// `FontFeatures.resolveAllRoutines` / `RoutineReference.resolve`: give
     /// nameless chain references the current name of their routine.
     pub fn resolve_all_routines(&mut self) {
-        let names: Vec<String> = self.arena.iter().map(|r| r.name.clone()).collect();
-        for &ri in &self.routines {
-            for rule in &mut self.arena[ri].rules {
+        for i in 0..self.routines.len() {
+            let ri = self.routines[i];
+            let mut rules = std::mem::take(&mut self.arena[ri].rules);
+            for rule in &mut rules {
                 if let RuleKind::Chaining { lookups, .. } = &mut rule.kind {
-                    for list in lookups.iter_mut() {
-                        if let Some(refs) = list {
-                            if refs.is_empty() {
-                                *list = None;
-                                continue;
-                            }
-                            for r in refs.iter_mut() {
-                                if r.name.is_empty() {
-                                    r.name = names[r.routine].clone();
-                                }
-                            }
+                    for (_, r) in lookups.iter_mut() {
+                        if r.name.is_empty() {
+                            r.name = self.arena[r.routine].name.clone();
                         }
                     }
                 }
             }
+            self.arena[ri].rules = rules;
         }
     }
 }

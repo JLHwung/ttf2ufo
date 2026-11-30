@@ -1,5 +1,8 @@
 //! Character mappings, as fontTools decodes the `cmap` table.
 
+use std::cell::OnceCell;
+use std::rc::Rc;
+
 use indexmap::IndexMap;
 use read_fonts::tables::cmap::{Cmap, Cmap14, CmapSubtable, PlatformId};
 use read_fonts::{FontRef, TableProvider};
@@ -15,9 +18,40 @@ use crate::pyfmt::int_set_order;
 struct Subtable {
     platform: u16,
     encoding: u16,
-    map: IndexMap<u32, u32>,
+    /// Shared by the encoding records that point to one subtable, as the
+    /// Windows and Unicode platform records usually do.
+    map: Rc<IndexMap<u32, u32>>,
     /// A format 14 subtable's variation sequences.
     uvs: Option<Vec<UvsRecord>>,
+}
+
+/// The decoded subtables of a font's `cmap` table, decoded when first asked
+/// for: the glyph names can need them, and then the code points do again.
+#[derive(Default)]
+pub(crate) struct Decoded(OnceCell<Result<Vec<Subtable>, String>>);
+
+impl Decoded {
+    fn subtables(&self, cmap: &Cmap) -> Result<&[Subtable], Error> {
+        let decoded = self
+            .0
+            .get_or_init(|| decode_subtables(cmap).map_err(|e| e.to_string()));
+        match decoded {
+            Ok(subtables) => Ok(subtables),
+            Err(e) => Err(e.clone().into()),
+        }
+    }
+}
+
+/// The subtables with mappings from code points, each once: encoding
+/// records that share a subtable add nothing to what is collected from them.
+fn unicode_maps(subtables: &[Subtable]) -> Vec<&IndexMap<u32, u32>> {
+    let mut maps: Vec<&Rc<IndexMap<u32, u32>>> = Vec::new();
+    for t in subtables.iter().filter(|t| t.is_unicode()) {
+        if !maps.iter().any(|seen| Rc::ptr_eq(seen, &t.map)) {
+            maps.push(&t.map);
+        }
+    }
+    maps.into_iter().map(|map| &**map).collect()
 }
 
 /// `CmapSubtable.isUnicode()`
@@ -66,7 +100,9 @@ fn insert(map: &mut IndexMap<u32, u32>, code: u32, gid: u32) {
 }
 
 fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
-    let mut out = Vec::new();
+    let mut out: Vec<Subtable> = Vec::new();
+    // where each subtable decoded so far is in the table and in `out`
+    let mut decoded: Vec<(u32, bool, usize)> = Vec::new();
     for (i, record) in cmap.encoding_records().iter().enumerate() {
         let platform = match record.platform_id() {
             PlatformId::Unicode => 0,
@@ -77,18 +113,34 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
             _ => 0xFFFF,
         };
         let encoding = record.encoding_id();
-        let mut map = IndexMap::new();
-        let mut uvs = None;
         // fontTools decodes a subtable only when it's read, and only Unicode
         // subtables (and format 14) ever are: others can't fail extraction.
         let unicode = is_unicode(platform, encoding);
+        // What a subtable decodes to depends on its data and on `unicode`.
+        let offset = record.subtable_offset().to_u32();
+        let same = decoded
+            .iter()
+            .find(|(o, u, _)| (*o, *u) == (offset, unicode));
+        if let Some(&(_, _, same)) = same {
+            let (map, uvs) = (out[same].map.clone(), out[same].uvs.clone());
+            out.push(Subtable {
+                platform,
+                encoding,
+                map,
+                uvs,
+            });
+            continue;
+        }
+        decoded.push((offset, unicode, out.len()));
+        let mut map = IndexMap::new();
+        let mut uvs = None;
         let subtable = match cmap.subtable(i as u16) {
             Ok(t) => t,
             Err(_) if !unicode => {
                 out.push(Subtable {
                     platform,
                     encoding,
-                    map,
+                    map: Rc::new(map),
                     uvs,
                 });
                 continue;
@@ -104,6 +156,8 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
                 }
             }
             CmapSubtable::Format4(t) => {
+                // growing the map as it fills would rehash it many times
+                map.reserve(MOST_CODES.min(t.glyph_id_array().len() + 4 * t.start_code().len()));
                 let start = t.start_code();
                 let end = t.end_code();
                 let delta = t.id_delta();
@@ -143,6 +197,11 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
                 }
             }
             CmapSubtable::Format12(t) => {
+                let codes = t.groups().iter().map(|g| {
+                    let codes = g.end_char_code().saturating_sub(g.start_char_code());
+                    codes as usize + 1
+                });
+                map.reserve(MOST_CODES.min(codes.fold(0, usize::saturating_add)));
                 for g in t.groups() {
                     for code in g.start_char_code()..=g.end_char_code() {
                         insert(
@@ -174,12 +233,16 @@ fn decode_subtables(cmap: &Cmap) -> Result<Vec<Subtable>, Error> {
         out.push(Subtable {
             platform,
             encoding,
-            map,
+            map: Rc::new(map),
             uvs,
         });
     }
     Ok(out)
 }
+
+/// The most mappings that room is made for ahead in a subtable's map,
+/// whatever the subtable says it has: one for every glyph a font can have.
+const MOST_CODES: usize = 1 << 16;
 
 /// fontTools' `cmap_format_2.decompile`: a high-byte mapping. Each first
 /// byte selects a sub-header; sub-header 0 maps single bytes, the others map
@@ -259,21 +322,49 @@ fn format_of(t: &CmapSubtable) -> u16 {
     }
 }
 
+/// The font's `cmap` table, or `None` without one.
+fn optional_cmap<'a>(font: &FontRef<'a>) -> Result<Option<Cmap<'a>>, Error> {
+    match font.cmap() {
+        Ok(cmap) => Ok(Some(cmap)),
+        Err(read_fonts::ReadError::TableIsMissing(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// `cmap.buildReversedMin()`, by glyph id: the lowest code point mapped to
 /// each glyph by a Unicode subtable. Empty without a `cmap` table.
 pub fn reversed_min(font: &FontRef) -> Result<std::collections::HashMap<u32, u32>, Error> {
-    let cmap = match font.cmap() {
-        Ok(cmap) => cmap,
-        Err(read_fonts::ReadError::TableIsMissing(_)) => return Ok(Default::default()),
-        Err(e) => return Err(e.into()),
-    };
     let mut result = std::collections::HashMap::new();
-    for t in decode_subtables(&cmap)?.iter().filter(|t| t.is_unicode()) {
-        for (&code, &gid) in &t.map {
+    let Some(cmap) = optional_cmap(font)? else {
+        return Ok(result);
+    };
+    for map in unicode_maps(Decoded::default().subtables(&cmap)?) {
+        for (&code, &gid) in map {
             result
                 .entry(gid)
                 .and_modify(|c: &mut u32| *c = (*c).min(code))
                 .or_insert(code);
+        }
+    }
+    Ok(result)
+}
+
+/// [`reversed_min`] for the glyphs of the font, as a list by glyph ID with
+/// `None` for the glyphs that no code point maps to.
+pub(crate) fn reversed_min_by_gid(
+    font: &FontRef,
+    decoded: &Decoded,
+    num_glyphs: usize,
+) -> Result<Vec<Option<u32>>, Error> {
+    let mut result = vec![None; num_glyphs];
+    let Some(cmap) = optional_cmap(font)? else {
+        return Ok(result);
+    };
+    for map in unicode_maps(decoded.subtables(&cmap)?) {
+        for (&code, &gid) in map {
+            if let Some(lowest) = result.get_mut(gid as usize) {
+                *lowest = Some(lowest.map_or(code, |c: u32| c.min(code)));
+            }
         }
     }
     Ok(result)
@@ -322,6 +413,15 @@ impl CharMap {
 /// Read the `cmap` table. A font without one has no code points and no
 /// variation sequences.
 pub fn char_map(font: &FontRef, num_glyphs: usize) -> Result<CharMap, Error> {
+    char_map_with(font, &Decoded::default(), num_glyphs)
+}
+
+/// [`char_map`], with the subtables that may have been decoded already.
+pub(crate) fn char_map_with(
+    font: &FontRef,
+    decoded: &Decoded,
+    num_glyphs: usize,
+) -> Result<CharMap, Error> {
     // extractor calls `source.get("cmap").buildReversed()` unconditionally
     let cmap = font.cmap().map_err(|e| match e {
         read_fonts::ReadError::TableIsMissing(_) => {
@@ -329,20 +429,42 @@ pub fn char_map(font: &FontRef, num_glyphs: usize) -> Result<CharMap, Error> {
         }
         e => Error::from(e),
     })?;
-    let subtables = decode_subtables(&cmap)?;
+    let subtables = decoded.subtables(&cmap)?;
 
-    // buildReversed: name -> set of code points, over all Unicode subtables
-    let mut inserted: Vec<Vec<u64>> = vec![Vec::new(); num_glyphs];
-    for t in subtables.iter().filter(|t| t.is_unicode()) {
-        for (&code, &gid) in &t.map {
-            if let Some(v) = inserted.get_mut(gid as usize) {
-                v.push(code as u64);
-            }
+    // buildReversed: name -> set of code points, over all Unicode subtables.
+    // The code points of all glyphs go into one list, glyph after glyph:
+    // `starts` has where each glyph's are.
+    let maps = unicode_maps(subtables);
+    let mut starts = vec![0u32; num_glyphs + 1];
+    for &gid in maps.iter().flat_map(|map| map.values()) {
+        if (gid as usize) < num_glyphs {
+            starts[gid as usize + 1] += 1;
         }
     }
-    let unicodes = inserted
-        .into_iter()
-        .map(|codes| int_set_order(codes).into_iter().map(|c| c as u32).collect())
+    for gid in 0..num_glyphs {
+        starts[gid + 1] += starts[gid];
+    }
+    let mut codes = vec![0u32; starts[num_glyphs] as usize];
+    let mut next = starts.clone();
+    for (&code, &gid) in maps.iter().flat_map(|map| map.iter()) {
+        if (gid as usize) < num_glyphs {
+            codes[next[gid as usize] as usize] = code;
+            next[gid as usize] += 1;
+        }
+    }
+    let unicodes = (0..num_glyphs)
+        .map(|gid| {
+            let codes = &codes[starts[gid] as usize..starts[gid + 1] as usize];
+            match codes {
+                [] => Vec::new(),
+                // one code point, in however many subtables: a set of one
+                [first, rest @ ..] if rest.iter().all(|code| code == first) => vec![*first],
+                _ => int_set_order(codes.iter().map(|&code| code as u64))
+                    .into_iter()
+                    .map(|code| code as u32)
+                    .collect(),
+            }
+        })
         .collect();
 
     // getBestCmap preference order
@@ -360,7 +482,7 @@ pub fn char_map(font: &FontRef, num_glyphs: usize) -> Result<CharMap, Error> {
         subtables
             .iter()
             .find(|t| t.platform == p && t.encoding == e)
-            .map(|t| t.map.clone())
+            .map(|t| (*t.map).clone())
     });
 
     // extractor assigns the lib key once per format 14 subtable: the last

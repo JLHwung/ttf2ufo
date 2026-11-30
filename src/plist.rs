@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use crate::Error;
 use crate::pyfmt::float_repr;
@@ -213,73 +212,100 @@ fn escape(
     Cow::Owned(out)
 }
 
-/// Two spaces per indentation level, without allocating for common depths.
-fn pad(indent: usize) -> Cow<'static, str> {
+/// Where plist XML is written to: a string, or the bytes of a file.
+pub(crate) trait Sink {
+    /// Append text.
+    fn text(&mut self, text: &str);
+}
+
+impl Sink for String {
+    #[inline]
+    fn text(&mut self, text: &str) {
+        self.push_str(text);
+    }
+}
+
+/// Two spaces per indentation level.
+fn pad(out: &mut impl Sink, indent: usize) {
     const SPACES: &str = "                                                                ";
     match SPACES.get(..2 * indent) {
-        Some(p) => Cow::Borrowed(p),
-        None => Cow::Owned("  ".repeat(indent)),
+        Some(pad) => out.text(pad),
+        None => out.text(&"  ".repeat(indent)),
     }
 }
 
 /// Append `value` as plist XML, one element per line, at `indent` levels.
 pub fn write_value(out: &mut String, value: &Value, indent: usize) {
-    let pad = pad(indent);
-    let pad = pad.as_ref();
-    match value {
-        Value::Bool(true) => {
-            out.push_str(pad);
-            out.push_str("<true/>\n");
-        }
-        Value::Bool(false) => {
-            out.push_str(pad);
-            out.push_str("<false/>\n");
-        }
-        Value::Int(i) => writeln!(out, "{pad}<integer>{i}</integer>").unwrap(),
-        Value::Real(f) => writeln!(out, "{pad}<real>{}</real>", float_repr(*f)).unwrap(),
-        Value::Str(s) => {
-            out.push_str(pad);
-            out.push_str("<string>");
-            out.push_str(&escape_text(s));
-            out.push_str("</string>\n");
-        }
-        Value::Array(items) if items.is_empty() => {
-            out.push_str(pad);
-            out.push_str("<array/>\n");
-        }
-        Value::Array(items) => {
-            out.push_str(pad);
-            out.push_str("<array>\n");
-            for item in items {
-                write_value(out, item, indent + 1);
-            }
-            out.push_str(pad);
-            out.push_str("</array>\n");
-        }
-        Value::Dict(d) => write_dict(out, d, indent),
-    }
+    write_value_to(out, value, indent);
 }
 
 /// Append a dict as plist XML at `indent` levels.
 pub fn write_dict(out: &mut String, dict: &Dict, indent: usize) {
-    let pad = pad(indent);
-    let pad = pad.as_ref();
+    write_dict_to(out, dict, indent);
+}
+
+/// [`write_value`], to any sink.
+pub(crate) fn write_value_to(out: &mut impl Sink, value: &Value, indent: usize) {
+    match value {
+        Value::Dict(d) => return write_dict_to(out, d, indent),
+        Value::Array(items) if !items.is_empty() => {
+            pad(out, indent);
+            out.text("<array>\n");
+            for item in items {
+                write_value_to(out, item, indent + 1);
+            }
+            pad(out, indent);
+            out.text("</array>\n");
+            return;
+        }
+        _ => {}
+    }
+    pad(out, indent);
+    match value {
+        Value::Bool(true) => out.text("<true/>\n"),
+        Value::Bool(false) => out.text("<false/>\n"),
+        Value::Int(i) => {
+            out.text("<integer>");
+            out.text(itoa::Buffer::new().format(*i));
+            out.text("</integer>\n");
+        }
+        Value::Real(f) => {
+            out.text("<real>");
+            out.text(&float_repr(*f));
+            out.text("</real>\n");
+        }
+        Value::Str(s) => {
+            out.text("<string>");
+            out.text(&escape_text(s));
+            out.text("</string>\n");
+        }
+        Value::Array(_) => out.text("<array/>\n"),
+        Value::Dict(_) => unreachable!("written above"),
+    }
+}
+
+/// [`write_dict`], to any sink.
+pub(crate) fn write_dict_to(out: &mut impl Sink, dict: &Dict, indent: usize) {
+    pad(out, indent);
     if dict.is_empty() {
-        out.push_str(pad);
-        out.push_str("<dict/>\n");
+        out.text("<dict/>\n");
         return;
     }
-    out.push_str(pad);
-    out.push_str("<dict>\n");
+    out.text("<dict>\n");
     for (k, v) in dict {
-        out.push_str(pad);
-        out.push_str("  <key>");
-        out.push_str(&escape_text(k));
-        out.push_str("</key>\n");
-        write_value(out, v, indent + 1);
+        write_key(out, k, indent);
+        write_value_to(out, v, indent + 1);
     }
-    out.push_str(pad);
-    out.push_str("</dict>\n");
+    pad(out, indent);
+    out.text("</dict>\n");
+}
+
+/// Append the `<key>` line of an entry of a dict that is at `indent` levels.
+pub(crate) fn write_key(out: &mut impl Sink, key: &str, indent: usize) {
+    pad(out, indent + 1);
+    out.text("<key>");
+    out.text(&escape_text(key));
+    out.text("</key>\n");
 }
 
 /// A complete .plist file, as `fontTools.misc.plistlib.dumps` writes it.
@@ -292,7 +318,8 @@ pub fn dict_file(dict: &Dict) -> String {
     file_with(|s| write_dict(s, dict, 1))
 }
 
-fn file_with(body: impl FnOnce(&mut String)) -> String {
+/// A complete .plist file with `body` as its root element.
+pub(crate) fn file_with(body: impl FnOnce(&mut String)) -> String {
     let mut s = String::from(
         "<?xml version='1.0' encoding='UTF-8'?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\

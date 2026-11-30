@@ -34,9 +34,11 @@
 #![warn(missing_docs)]
 
 pub mod agl;
+mod buf;
 pub mod cmap;
 pub mod codecs;
 pub mod features;
+mod fx;
 pub mod glyphs;
 pub mod info;
 pub mod instructions;
@@ -45,6 +47,7 @@ pub mod names;
 pub mod otl;
 pub mod plist;
 pub mod pyfmt;
+mod syms;
 pub mod ufo;
 
 /// Error type used throughout the crate.
@@ -75,6 +78,12 @@ impl Timer {
             eprintln!("{:>8.3}s {what}", self.start.elapsed().as_secs_f64());
         }
     }
+
+    /// [`Timer::lap`] for a stage that has just given `result`.
+    pub(crate) fn after<T>(&self, what: &str, result: T) -> T {
+        self.lap(what);
+        result
+    }
 }
 
 /// Extract a UFO from TrueType font data, as `extractufo` does.
@@ -84,7 +93,9 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
     if font.table_data(Tag::new(b"glyf")).is_none() {
         return Err("only TrueType-flavored fonts (with a 'glyf' table) are supported".into());
     }
-    let names = names::glyph_order(&font)?;
+    // the `cmap` subtables, decoded once for the glyph names and the code points
+    let cmap = cmap::Decoded::default();
+    let names = names::glyph_order_with(&font, &cmap)?;
     timer.lap("glyph order");
 
     // extractOpenTypeInfo
@@ -92,10 +103,26 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
     timer.lap("info");
 
     // extractOpenTypeGlyphs + extractUnicodeVariationSequences
-    let char_map = cmap::char_map(&font, names.len())?;
+    let char_map = cmap::char_map_with(&font, &cmap, names.len())?;
     timer.lap("cmap");
-    let mut glyphs = glyphs::extract_glyphs(&font, &names, &char_map.unicodes)?;
-    timer.lap("glyphs");
+    // The glyphs, the kerning and the features don't depend on each other:
+    // each is read on its own thread. An error is reported from the first
+    // of them, as if they were read in this order.
+    let (glyphs, (kerning, features)) = rayon::join(
+        || {
+            let glyphs = glyphs::extract_glyphs(&font, &names, &char_map.unicodes);
+            timer.after("glyphs", glyphs)
+        },
+        || {
+            rayon::join(
+                // extractOpenTypeKerning
+                || timer.after("kerning", layout::extract_kerning(&font, &names)),
+                // extractOpenTypeFeatures
+                || timer.after("features", features::extract_features(&font, &names)),
+            )
+        },
+    );
+    let mut glyphs = glyphs?;
     if let Some(sequences) = char_map.uvs_lib(&names)? {
         lib.insert("public.unicodeVariationSequences".into(), sequences);
     }
@@ -105,13 +132,8 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
         lib.insert("public.glyphOrder".into(), names.names().to_vec().into());
     }
 
-    // extractOpenTypeKerning
-    let (kerning, groups) = layout::extract_kerning(&font, &names)?;
-    timer.lap("kerning");
-
-    // extractOpenTypeFeatures
-    let features = features::extract_features(&font, &names)?;
-    timer.lap("features");
+    let (kerning, groups) = kerning?;
+    let features = features?;
 
     // extractInstructions (glyph programs are handled with the glyphs)
     lib.insert(

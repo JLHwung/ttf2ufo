@@ -8,7 +8,7 @@
 
 mod fea;
 mod model;
-mod tables;
+pub(crate) mod tables;
 mod unparse;
 
 use read_fonts::types::Tag;
@@ -26,19 +26,19 @@ use unparse::Unparser;
 pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Error> {
     let has_gsub = font.table_data(Tag::new(b"GSUB")).is_some();
     let has_gpos = font.table_data(Tag::new(b"GPOS")).is_some();
-    let mut ff = FontFeatures::default();
-    let gdef = GdefInfo::load(font, names);
+    let mut ff = FontFeatures::new(names);
+    let gdef = GdefInfo::load(font, &mut ff.syms);
     // fontTools parses `Debg` lazily; a parse error only matters when read.
     let debg = font
         .table_data(Tag::new(b"Debg"))
         .map(|d| serde_json::from_slice(d.as_bytes()).map_err(|e| e.to_string()));
     if has_gsub {
         let gsub = font.gsub()?;
-        Unparser::new(&mut ff, names, &gdef, "GSUB", debg.as_ref()).unparse_gsub(&gsub)?;
+        Unparser::new(&mut ff, &gdef, "GSUB", debg.as_ref()).unparse_gsub(&gsub)?;
     }
     if has_gpos {
         let gpos = font.gpos()?;
-        Unparser::new(&mut ff, names, &gdef, "GPOS", debg.as_ref()).unparse_gpos(&gpos)?;
+        Unparser::new(&mut ff, &gdef, "GPOS", debg.as_ref()).unparse_gpos(&gpos)?;
     }
     fea::as_fea(&mut ff)
 }

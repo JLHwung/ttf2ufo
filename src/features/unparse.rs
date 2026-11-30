@@ -2,8 +2,8 @@
 //! binary GSUB/GPOS lookups to fontFeatures routines.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
-use indexmap::IndexMap;
 use read_fonts::ReadError;
 use read_fonts::tables::gpos::{
     AnchorTable, CursivePos, Gpos, MarkBasePos, MarkLigPos, MarkMarkPos, PairPos, PositionLookup,
@@ -20,20 +20,27 @@ use read_fonts::tables::layout::{
 use read_fonts::types::{BigEndian, GlyphId16};
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, Ref, Routine, Rule, RuleKind, Slot, ValueRecord,
+    Attachment, FeatRef, FontFeatures, G, Ref, Routine, Rule, RuleKind, Slot, Slots, ValueRecord,
 };
-use super::tables::{GdefInfo, invert_class_def};
+use super::tables::{Classes, GdefInfo, class_defs, coverage_glyphs};
 use crate::Error;
-use crate::names::GlyphOrder;
-use crate::otl::{MarkAttachment, class_defs, coverage_gids, coverage_glyphs, tag_str};
+use crate::fx::{FxHashMap, FxHashSet, FxIndexMap};
+use crate::otl::{MarkAttachment, coverage_gids, tag_str};
 
 /// Collects an iterator of read results, failing on the first error.
 fn all<T>(items: impl Iterator<Item = Result<T, ReadError>>) -> Result<Vec<T>, ReadError> {
     items.collect()
 }
 
-fn single(g: String) -> Slot {
-    vec![g]
+/// Python's `dict(pairs)`: each key once, where it first came, with the
+/// value it last had.
+fn dict<V>(pairs: Vec<(G, V)>) -> Vec<(G, V)> {
+    // a coverage table lists glyphs in increasing order
+    if pairs.is_sorted_by(|a, b| a.0 < b.0) {
+        return pairs;
+    }
+    let map: FxIndexMap<G, V> = pairs.into_iter().collect();
+    map.into_iter().collect()
 }
 
 fn anchor_xy(a: &AnchorTable) -> (i32, i32) {
@@ -50,15 +57,20 @@ fn value_record(vr: &read_fonts::tables::gpos::ValueRecord) -> ValueRecord {
     }
 }
 
+/// The lookups a chaining rule calls, each with its input position.
+type Lookups = Vec<(u32, Ref)>;
+
+/// No slots: the context of a rule without one.
+const NONE: Slots = Slots::NONE;
+
 /// Python's `repr` of a list of ints.
 fn py_int_list(v: &[u16]) -> String {
     let items: Vec<String> = v.iter().map(|i| i.to_string()).collect();
     format!("[{}]", items.join(", "))
 }
 
-pub struct Unparser<'a> {
-    pub ff: &'a mut FontFeatures,
-    pub names: &'a GlyphOrder,
+pub struct Unparser<'a, 'n> {
+    pub ff: &'a mut FontFeatures<'n>,
     pub gdef: &'a GdefInfo,
     /// `_table`: "GSUB" or "GPOS".
     pub table: &'static str,
@@ -73,19 +85,19 @@ pub struct Unparser<'a> {
     flag: u16,
     mark_filtering_set: Option<u16>,
     is_ext: bool,
+    /// The glyphs of each GDEF mark attachment class a lookup flag named.
+    mark_attachment_sets: FxHashMap<u16, Rc<[G]>>,
 }
 
-impl<'a> Unparser<'a> {
+impl<'a, 'n> Unparser<'a, 'n> {
     pub fn new(
-        ff: &'a mut FontFeatures,
-        names: &'a GlyphOrder,
+        ff: &'a mut FontFeatures<'n>,
         gdef: &'a GdefInfo,
         table: &'static str,
         debg: Option<&'a Result<serde_json::Value, String>>,
     ) -> Self {
         Unparser {
             ff,
-            names,
             gdef,
             table,
             debg,
@@ -95,6 +107,7 @@ impl<'a> Unparser<'a> {
             flag: 0,
             mark_filtering_set: None,
             is_ext: false,
+            mark_attachment_sets: FxHashMap::default(),
         }
     }
 
@@ -103,19 +116,44 @@ impl<'a> Unparser<'a> {
         self.index.to_string()
     }
 
-    fn name(&self, gid: u32) -> String {
-        self.names.name(gid)
+    fn name(&mut self, gid: u32) -> G {
+        self.ff.syms.glyph(gid)
+    }
+
+    fn coverage(&mut self, cov: &CoverageTable) -> Result<Vec<G>, Error> {
+        coverage_glyphs(&mut self.ff.syms, cov)
+    }
+
+    /// A sequence of one slot with one glyph.
+    fn single(&mut self, g: G) -> Slots {
+        let start = self.ff.mark();
+        self.ff.slots.push(Slot::One(g));
+        self.ff.since(start)
+    }
+
+    /// A sequence of one slot.
+    fn slot(&mut self, slot: Slot) -> Slots {
+        let start = self.ff.mark();
+        self.ff.slots.push(slot);
+        self.ff.since(start)
+    }
+
+    /// A slot of a positioning rule: the glyphs sorted by name, which is how
+    /// `asFea` writes them.
+    fn sorted_slot(&self, mut glyphs: Vec<G>) -> Slot {
+        self.ff.syms.sort(&mut glyphs);
+        Slot::new(glyphs)
     }
 
     /// A routine named `prefix` plus the next symbol, with the current
     /// lookup's flags and mark sets.
     fn start(&mut self, prefix: &str) -> Result<Routine, Error> {
         let name = format!("{prefix}{}", self.gensym());
-        self.routine(name)
+        self.routine(name.into())
     }
 
     /// `_fix_flags`: a routine with the current lookup's flags and mark sets.
-    fn routine(&self, name: String) -> Result<Routine, Error> {
+    fn routine(&mut self, name: Rc<str>) -> Result<Routine, Error> {
         let flag = self.flag;
         let mut r = Routine {
             name,
@@ -130,12 +168,13 @@ impl<'a> Unparser<'a> {
                 .as_ref()
                 .map_err(|e| Error::from(e.clone()))?;
             let wanted = mat >> 8;
-            r.mark_attachment_set = Some(
+            let set = self.mark_attachment_sets.entry(wanted).or_insert_with(|| {
                 defs.iter()
                     .filter(|(_, c)| **c == wanted)
-                    .map(|(g, _)| g.clone())
-                    .collect(),
-            );
+                    .map(|(g, _)| *g)
+                    .collect()
+            });
+            r.mark_attachment_set = Some(set.clone());
         }
         if flag & 0x10 != 0 {
             if let Some(idx) = self.mark_filtering_set {
@@ -164,42 +203,93 @@ impl<'a> Unparser<'a> {
     }
 
     /// A substitution rule without context.
-    fn subst(&self, input: Vec<Slot>, replacement: Vec<Slot>, force_alt: bool) -> Rule {
+    fn subst(&self, input: Slots, replacement: Slots, force_alt: bool) -> Rule {
         self.rule(RuleKind::Substitution {
             input,
             replacement,
-            precontext: vec![],
-            postcontext: vec![],
+            precontext: NONE,
+            postcontext: NONE,
             reverse: false,
             force_alt,
         })
     }
 
-    fn glyph_names(&self, gids: &[BigEndian<GlyphId16>]) -> Vec<String> {
+    fn glyph_names(&mut self, gids: &[BigEndian<GlyphId16>]) -> Vec<G> {
         gids.iter().map(|g| self.name(g.get().to_u32())).collect()
     }
 
-    fn names_of(&self, gids: &[BigEndian<GlyphId16>]) -> Vec<Slot> {
-        self.glyph_names(gids).into_iter().map(single).collect()
+    /// Push a slot per glyph.
+    fn push_each(&mut self, gids: &[BigEndian<GlyphId16>]) {
+        for g in gids {
+            let g = self.name(g.get().to_u32());
+            self.ff.slots.push(Slot::One(g));
+        }
+    }
+
+    /// One slot per glyph.
+    fn names_of(&mut self, gids: &[BigEndian<GlyphId16>]) -> Slots {
+        let start = self.ff.mark();
+        self.push_each(gids);
+        self.ff.since(start)
     }
 
     /// One slot per coverage table.
     fn coverage_slots<'b>(
-        &self,
+        &mut self,
         covs: impl Iterator<Item = Result<CoverageTable<'b>, ReadError>>,
-    ) -> Result<Vec<Slot>, Error> {
-        all(covs)?
-            .iter()
-            .map(|cov| coverage_glyphs(self.names, cov))
-            .collect()
+    ) -> Result<Slots, Error> {
+        let covs = all(covs)?;
+        let start = self.ff.mark();
+        for cov in &covs {
+            let glyphs = self.coverage(cov)?;
+            self.ff.slots.push(Slot::new(glyphs));
+        }
+        Ok(self.ff.since(start))
+    }
+
+    /// [`Unparser::coverage_slots`], in reverse: a backtrack sequence.
+    fn reversed_coverage_slots<'b>(
+        &mut self,
+        covs: impl Iterator<Item = Result<CoverageTable<'b>, ReadError>>,
+    ) -> Result<Slots, Error> {
+        let slots = self.coverage_slots(covs)?;
+        self.ff.slots_mut(slots).reverse();
+        Ok(slots)
     }
 
     /// `_invertClassDef(classDef.classDefs)`
-    fn classes(
-        &self,
-        cd: Result<ClassDef, ReadError>,
-    ) -> Result<IndexMap<u16, Vec<String>>, Error> {
-        Ok(invert_class_def(self.names, &class_defs(self.names, &cd?)?))
+    fn classes(&mut self, cd: Result<ClassDef, ReadError>) -> Result<Classes, Error> {
+        Ok(Classes::new(class_defs(&mut self.ff.syms, &cd?)?))
+    }
+
+    /// `classes[c]` for each class of a rule's sequence, a slot each. A
+    /// class definition the subtable doesn't have (`None`) has no classes.
+    /// fontFeatures 1.9 keeps class 0 as a set, which crashes on a one-glyph
+    /// class 0 (simoncozens/fontFeatures#75); here it is a list in glyph
+    /// order, as the fix proposed there makes it.
+    fn push_classes(
+        &mut self,
+        classes: Option<&Classes>,
+        sequence: &[BigEndian<u16>],
+    ) -> Result<(), Error> {
+        for c in sequence {
+            let c = c.get();
+            let glyphs = classes
+                .and_then(|classes| classes.get(&self.ff.syms, c))
+                .ok_or_else(|| format!("class {c} is not defined in the ClassDef"))?;
+            self.ff.slots.push(Slot::shared(glyphs));
+        }
+        Ok(())
+    }
+
+    /// `[g for g in inputs.get(classId, []) if g in sub.Coverage.glyphs]`
+    fn input_class(&self, inputs: &Classes, class_id: usize, cov: &FxHashSet<G>) -> Slot {
+        let glyphs = u16::try_from(class_id)
+            .ok()
+            .and_then(|class_id| inputs.get(&self.ff.syms, class_id))
+            .map(|glyphs| glyphs.iter().copied().filter(|g| cov.contains(g)).collect())
+            .unwrap_or_default();
+        Slot::new(glyphs)
     }
 
     // ------------------------------------------------------------------
@@ -303,7 +393,7 @@ impl<'a> Unparser<'a> {
         };
         routine.address = Some(format!("{} {idx} {location} {name}", self.table));
         if !name.is_empty() {
-            routine.name = name;
+            routine.name = name.into();
         }
         Ok(())
     }
@@ -450,32 +540,32 @@ impl<'a> Unparser<'a> {
     fn single_subst(&mut self, subs: Vec<SingleSubst>) -> Result<Routine, Error> {
         let mut b = self.start("SingleSubstitution")?;
         for sub in subs {
-            let mut mapping: IndexMap<String, String> = IndexMap::new();
+            let mut mapping: Vec<(G, G)> = Vec::new();
             match &sub {
                 SingleSubst::Format1(t) => {
-                    let cov = t.coverage()?;
-                    let input = coverage_glyphs(self.names, &cov)?;
-                    let gids = coverage_gids(&cov)?;
+                    let gids = coverage_gids(&t.coverage()?)?;
                     let delta = t.delta_glyph_id() as i32;
-                    for (inp, gid) in input.into_iter().zip(gids) {
+                    for gid in gids {
                         let out = (gid as i32 + delta).rem_euclid(65536) as u32;
-                        mapping.insert(inp, self.name(out));
+                        mapping.push((self.name(gid), self.name(out)));
                     }
                 }
                 SingleSubst::Format2(t) => {
-                    let input = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let input = self.coverage(&t.coverage()?)?;
                     if input.len() != t.glyph_count() as usize {
                         return Err("invalid SingleSubstFormat2 table".into());
                     }
                     for (inp, out) in input.into_iter().zip(t.substitute_glyph_ids()) {
-                        mapping.insert(inp, self.name(out.get().to_u32()));
+                        mapping.push((inp, self.name(out.get().to_u32())));
                     }
                 }
                 _ => return Err("unsupported SingleSubst format".into()),
             }
-            for (k, v) in mapping {
-                b.rules
-                    .push(self.subst(vec![single(k)], vec![single(v)], false));
+            b.rules.reserve(mapping.len());
+            for (k, v) in dict(mapping) {
+                let input = self.single(k);
+                let replacement = self.single(v);
+                b.rules.push(self.subst(input, replacement, false));
             }
         }
         Ok(b)
@@ -487,19 +577,13 @@ impl<'a> Unparser<'a> {
             let MultipleSubst::Format1(t) = &sub else {
                 return Err("unsupported MultipleSubst format".into());
             };
-            let glyphs = coverage_glyphs(self.names, &t.coverage()?)?;
+            let glyphs = self.coverage(&t.coverage()?)?;
             let seqs = all(t.sequences().iter())?;
-            let mut mapping: IndexMap<String, Vec<String>> = IndexMap::new();
-            for (g, seq) in glyphs.into_iter().zip(seqs) {
-                let out = self.glyph_names(seq.substitute_glyph_ids());
-                mapping.insert(g, out);
-            }
-            for (k, outs) in mapping {
-                b.rules.push(self.subst(
-                    vec![single(k)],
-                    outs.into_iter().map(single).collect(),
-                    false,
-                ));
+            let mapping = dict(glyphs.into_iter().zip(seqs).collect());
+            for (k, seq) in mapping {
+                let input = self.single(k);
+                let replacement = self.names_of(seq.substitute_glyph_ids());
+                b.rules.push(self.subst(input, replacement, false));
             }
         }
         Ok(b)
@@ -511,18 +595,17 @@ impl<'a> Unparser<'a> {
             let AlternateSubst::Format1(t) = &sub else {
                 return Err("unsupported AlternateSubst format".into());
             };
-            let input = coverage_glyphs(self.names, &t.coverage()?)?;
+            let input = self.coverage(&t.coverage()?)?;
             let sets = all(t.alternate_sets().iter())?;
             if input.len() != sets.len() {
                 return Err("AlternateSubst coverage and AlternateSet counts differ".into());
             }
-            let mut alternates: IndexMap<String, Vec<String>> = IndexMap::new();
-            for (g, set) in input.into_iter().zip(sets) {
+            let alternates = dict(input.into_iter().zip(sets).collect());
+            for (k, set) in alternates {
                 let alts = self.glyph_names(set.alternate_glyph_ids());
-                alternates.insert(g, alts);
-            }
-            for (k, alts) in alternates {
-                b.rules.push(self.subst(vec![single(k)], vec![alts], true));
+                let input = self.single(k);
+                let replacement = self.slot(Slot::new(alts));
+                b.rules.push(self.subst(input, replacement, true));
             }
         }
         Ok(b)
@@ -532,36 +615,34 @@ impl<'a> Unparser<'a> {
         let mut b = self.start("LigatureSubstitution")?;
         // A ligature input seen before can't apply (the first match wins),
         // and feaLib rejects it in one lookup.
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<Vec<G>> = HashSet::new();
         for sub in subs {
             let LigatureSubst::Format1(t) = &sub else {
                 return Err("unsupported LigatureSubst format".into());
             };
-            let input = coverage_glyphs(self.names, &t.coverage()?)?;
+            let input = self.coverage(&t.coverage()?)?;
             let sets = all(t.ligature_sets().iter())?;
             if input.len() != sets.len() {
                 return Err("LigatureSubst coverage and LigatureSet counts differ".into());
             }
-            let mut ligatures: IndexMap<String, Vec<(Vec<String>, String)>> = IndexMap::new();
+            let mut ligatures = Vec::with_capacity(input.len());
             for (g, set) in input.into_iter().zip(sets) {
-                let ligs = all(set.ligatures().iter())?;
-                let ligs = ligs
-                    .iter()
-                    .map(|lig| {
-                        let comps = self.glyph_names(lig.component_glyph_ids());
-                        (comps, self.name(lig.ligature_glyph().to_u32()))
-                    })
-                    .collect();
-                ligatures.insert(g, ligs);
+                ligatures.push((g, all(set.ligatures().iter())?));
             }
-            for (first, ligs) in ligatures {
-                for (comps, lig) in ligs {
-                    let mut input = vec![single(first.clone())];
-                    input.extend(comps.into_iter().map(single));
-                    if !seen.insert(input.clone()) {
+            for (first, ligs) in dict(ligatures) {
+                for lig in ligs {
+                    let mut glyphs = vec![first];
+                    glyphs.extend(self.glyph_names(lig.component_glyph_ids()));
+                    let ligature = self.name(lig.ligature_glyph().to_u32());
+                    if seen.contains(&glyphs) {
                         continue;
                     }
-                    b.rules.push(self.subst(input, vec![single(lig)], false));
+                    let start = self.ff.mark();
+                    self.ff.slots.extend(glyphs.iter().map(|&g| Slot::One(g)));
+                    let input = self.ff.since(start);
+                    seen.insert(glyphs);
+                    let replacement = self.single(ligature);
+                    b.rules.push(self.subst(input, replacement, false));
                 }
             }
         }
@@ -574,14 +655,13 @@ impl<'a> Unparser<'a> {
             let ReverseChainSingleSubst::Format1(t) = &sub else {
                 return Err("unsupported ReverseChainSingleSubst format".into());
             };
-            let mut prefix = self.coverage_slots(t.backtrack_coverages().iter())?;
-            prefix.reverse();
+            let prefix = self.reversed_coverage_slots(t.backtrack_coverages().iter())?;
             let suffix = self.coverage_slots(t.lookahead_coverages().iter())?;
-            let outputs: Vec<String> = self.glyph_names(t.substitute_glyph_ids());
-            let inputs = coverage_glyphs(self.names, &t.coverage()?)?;
+            let outputs = self.glyph_names(t.substitute_glyph_ids());
+            let inputs = self.coverage(&t.coverage()?)?;
             let kind = RuleKind::Substitution {
-                input: vec![inputs],
-                replacement: vec![outputs],
+                input: self.slot(Slot::new(inputs)),
+                replacement: self.slot(Slot::new(outputs)),
                 precontext: prefix,
                 postcontext: suffix,
                 reverse: true,
@@ -605,20 +685,21 @@ impl<'a> Unparser<'a> {
         for sub in subs {
             match &sub {
                 SinglePos::Format1(t) => {
-                    let glyphs = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let glyphs = self.coverage(&t.coverage()?)?;
+                    let glyphs = self.sorted_slot(glyphs);
                     let kind = RuleKind::Positioning {
-                        glyphs: vec![glyphs],
-                        valuerecords: vec![value_record(&t.value_record())],
+                        glyphs: self.slot(glyphs),
+                        valuerecords: [value_record(&t.value_record()), ValueRecord::default()],
                     };
                     b.rules.push(self.rule(kind));
                 }
                 SinglePos::Format2(t) => {
-                    let glyphs = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let glyphs = self.coverage(&t.coverage()?)?;
                     let values = all(t.value_records().iter())?;
                     for (g, v) in glyphs.into_iter().zip(values.iter()) {
                         let kind = RuleKind::Positioning {
-                            glyphs: vec![single(g)],
-                            valuerecords: vec![value_record(v)],
+                            glyphs: self.single(g),
+                            valuerecords: [value_record(v), ValueRecord::default()],
                         };
                         b.rules.push(self.rule(kind));
                     }
@@ -634,14 +715,18 @@ impl<'a> Unparser<'a> {
         for sub in subs {
             match &sub {
                 PairPos::Format1(t) => {
-                    let glyphs = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let glyphs = self.coverage(&t.coverage()?)?;
                     let sets = all(t.pair_sets().iter())?;
                     for (g, set) in glyphs.into_iter().zip(sets) {
-                        for vr in all(set.pair_value_records().iter())? {
+                        for vr in set.pair_value_records().iter() {
+                            let vr = vr?;
                             let second = self.name(vr.second_glyph().to_u32());
+                            let start = self.ff.mark();
+                            self.ff.slots.push(Slot::One(g));
+                            self.ff.slots.push(Slot::One(second));
                             let kind = RuleKind::Positioning {
-                                glyphs: vec![single(g.clone()), single(second)],
-                                valuerecords: vec![
+                                glyphs: self.ff.since(start),
+                                valuerecords: [
                                     value_record(vr.value_record1()),
                                     value_record(vr.value_record2()),
                                 ],
@@ -653,19 +738,21 @@ impl<'a> Unparser<'a> {
                 PairPos::Format2(t) => {
                     let class1 = self.classes(t.class_def1())?;
                     let class2 = self.classes(t.class_def2())?;
-                    let coverage: HashSet<String> = coverage_glyphs(self.names, &t.coverage()?)?
-                        .into_iter()
-                        .collect();
+                    let coverage: FxHashSet<G> =
+                        self.coverage(&t.coverage()?)?.into_iter().collect();
+                    // each class as it goes into rules, made when first used
+                    let mut seconds: Vec<Option<Slot>> = Vec::new();
                     for (ix1, c1) in t.class1_records().iter().enumerate() {
                         let c1 = c1?;
-                        let Some(first_all) = class1.get(&(ix1 as u16)) else {
+                        if !class1.has(ix1 as u16) {
                             continue;
-                        };
+                        }
+                        let mut first: Option<Slot> = None;
                         for (ix2, c2) in c1.class2_records().iter().enumerate() {
                             let c2 = c2?;
-                            let Some(second) = class2.get(&(ix2 as u16)) else {
+                            if !class2.has(ix2 as u16) {
                                 continue;
-                            };
+                            }
                             let vr1 = value_record(c2.value_record1());
                             let vr2 = value_record(c2.value_record2());
                             if !vr1.truthy() && !vr2.truthy() {
@@ -673,15 +760,29 @@ impl<'a> Unparser<'a> {
                             }
                             // `list(set(class1[ix1]) & set(coverage))`: its order
                             // doesn't matter, positioning classes are sorted on output.
-                            let mut seen = HashSet::new();
-                            let first: Vec<String> = first_all
-                                .iter()
-                                .filter(|g| coverage.contains(*g) && seen.insert((*g).clone()))
-                                .cloned()
-                                .collect();
+                            let first = first.get_or_insert_with(|| {
+                                let all = class1.get(&self.ff.syms, ix1 as u16).unwrap();
+                                let mut seen = FxHashSet::default();
+                                let glyphs = all
+                                    .iter()
+                                    .copied()
+                                    .filter(|g| coverage.contains(g) && seen.insert(*g))
+                                    .collect();
+                                self.sorted_slot(glyphs)
+                            });
+                            if seconds.len() <= ix2 {
+                                seconds.resize(ix2 + 1, None);
+                            }
+                            let second = seconds[ix2].get_or_insert_with(|| {
+                                let all = class2.get(&self.ff.syms, ix2 as u16).unwrap();
+                                self.sorted_slot(all.to_vec())
+                            });
+                            let start = self.ff.mark();
+                            self.ff.slots.push(first.clone());
+                            self.ff.slots.push(second.clone());
                             let kind = RuleKind::Positioning {
-                                glyphs: vec![first, second.clone()],
-                                valuerecords: vec![vr1, vr2],
+                                glyphs: self.ff.since(start),
+                                valuerecords: [vr1, vr2],
                             };
                             b.rules.push(self.rule(kind));
                         }
@@ -695,16 +796,16 @@ impl<'a> Unparser<'a> {
 
     fn cursive_pos(&mut self, subs: Vec<CursivePos>) -> Result<Routine, Error> {
         let mut b = self.start("CursiveAttachment")?;
-        let mut entries: IndexMap<String, (i32, i32)> = IndexMap::new();
-        let mut exits: IndexMap<String, (i32, i32)> = IndexMap::new();
+        let mut entries: FxIndexMap<G, (i32, i32)> = FxIndexMap::default();
+        let mut exits: FxIndexMap<G, (i32, i32)> = FxIndexMap::default();
         for sub in subs {
             let CursivePos::Format1(t) = &sub else {
                 return Err("unsupported CursivePos format".into());
             };
-            let glyphs = coverage_glyphs(self.names, &t.coverage()?)?;
+            let glyphs = self.coverage(&t.coverage()?)?;
             for (g, rec) in glyphs.into_iter().zip(t.entry_exit_record()) {
                 if let Some(a) = rec.entry_anchor(t.offset_data()) {
-                    entries.insert(g.clone(), anchor_xy(&a?));
+                    entries.insert(g, anchor_xy(&a?));
                 }
                 if let Some(a) = rec.exit_anchor(t.offset_data()) {
                     exits.insert(g, anchor_xy(&a?));
@@ -718,7 +819,7 @@ impl<'a> Unparser<'a> {
             marks: exits,
             force_markmark: false,
         };
-        b.rules.push(self.rule(RuleKind::Attachment(att)));
+        b.rules.push(self.rule(RuleKind::Attachment(Box::new(att))));
         Ok(b)
     }
 
@@ -726,15 +827,15 @@ impl<'a> Unparser<'a> {
     fn mark_array(
         &self,
         array: &read_fonts::tables::gpos::MarkArray,
-        coverage: &[String],
+        coverage: &[G],
         class_id: u16,
-    ) -> Result<IndexMap<String, (i32, i32)>, Error> {
-        let mut marks = IndexMap::new();
+    ) -> Result<FxIndexMap<G, (i32, i32)>, Error> {
+        let mut marks = FxIndexMap::default();
         for (i, rec) in array.mark_records().iter().enumerate() {
             if rec.mark_class() == class_id {
                 let anchor = rec.mark_anchor(array.offset_data())?;
                 let g = coverage.get(i).ok_or("mark coverage too short")?;
-                marks.insert(g.clone(), anchor_xy(&anchor));
+                marks.insert(*g, anchor_xy(&anchor));
             }
         }
         Ok(marks)
@@ -748,12 +849,12 @@ impl<'a> Unparser<'a> {
         t: &MarkAttachment,
         mark_to_mark: bool,
     ) -> Result<(), Error> {
-        let mark_cov = coverage_glyphs(self.names, &t.mark_coverage)?;
-        let base_cov = coverage_glyphs(self.names, &t.base_coverage)?;
+        let mark_cov = self.coverage(&t.mark_coverage)?;
+        let base_cov = self.coverage(&t.base_coverage)?;
         for class_id in 0..t.class_count {
             let prefix = format!("Anchor{}", self.gensym());
             let marks = self.mark_array(&t.marks, &mark_cov, class_id)?;
-            let mut bases = IndexMap::new();
+            let mut bases = FxIndexMap::default();
             for (i, row) in t.base_anchors.iter().enumerate() {
                 let Some(anchor) = row.get(class_id as usize).cloned().flatten() else {
                     continue;
@@ -764,7 +865,7 @@ impl<'a> Unparser<'a> {
                 } else {
                     "base coverage too short"
                 })?;
-                bases.insert(g.clone(), anchor_xy(&anchor));
+                bases.insert(*g, anchor_xy(&anchor));
             }
             let fullname = if mark_to_mark {
                 format!("{prefix}_{prefix}_")
@@ -778,7 +879,7 @@ impl<'a> Unparser<'a> {
                 marks,
                 force_markmark: mark_to_mark,
             };
-            b.rules.push(self.rule(RuleKind::Attachment(att)));
+            b.rules.push(self.rule(RuleKind::Attachment(Box::new(att))));
         }
         Ok(())
     }
@@ -817,12 +918,11 @@ impl<'a> Unparser<'a> {
     // ------------------------------------------------------------------
 
     /// `_unparse_lookups`
-    #[allow(clippy::type_complexity)]
     fn unparse_lookups(
         &self,
         records: &[SequenceLookupRecord],
         n_inputs: usize,
-    ) -> Result<(Vec<Option<Vec<Ref>>>, Option<String>), Error> {
+    ) -> Result<(Lookups, Option<Box<str>>), Error> {
         let indices: Vec<u16> = records.iter().map(|r| r.sequence_index()).collect();
         let mut sorted = indices.clone();
         sorted.sort();
@@ -833,28 +933,23 @@ impl<'a> Unparser<'a> {
                 self.current_lookup,
                 py_int_list(&indices)
             )
+            .into()
         });
-        let mut lookups: Vec<Option<Vec<Ref>>> = Vec::new();
+        let mut lookups: Vec<(u32, Ref)> = Vec::with_capacity(records.len());
         for r in records {
-            let si = r.sequence_index() as usize;
-            if lookups.len() <= si {
-                let extra = 1 + si - lookups.len();
-                lookups.extend(std::iter::repeat_n(None, extra));
-            }
-            if lookups[si].as_ref().is_none_or(|l| l.is_empty()) {
-                lookups[si] = Some(Vec::new());
-            }
             let li = r.lookup_list_index() as usize;
             let Some(&routine) = self.lookups.get(li) else {
                 return Err(format!("Lookups unparsed out of order: unparse {li} first!").into());
             };
             let name = self.ff.arena[routine].name.clone();
-            lookups[si].as_mut().unwrap().push(Ref { routine, name });
+            lookups.push((r.sequence_index() as u32, Ref { routine, name }));
         }
-        if lookups.len() < n_inputs {
-            lookups.extend(std::iter::repeat_n(None, n_inputs - lookups.len()));
-        }
-        if lookups.len() != n_inputs {
+        // by position, in the order of the records at each position
+        lookups.sort_by_key(|(position, _)| *position);
+        if lookups
+            .last()
+            .is_some_and(|(position, _)| *position as usize >= n_inputs)
+        {
             return Err(format!(
                 "a contextual rule in lookup {} applies a lookup beyond its input sequence",
                 self.current_lookup
@@ -866,9 +961,9 @@ impl<'a> Unparser<'a> {
 
     fn chain_rule(
         &self,
-        input: Vec<Slot>,
-        precontext: Vec<Slot>,
-        postcontext: Vec<Slot>,
+        input: Slots,
+        precontext: Slots,
+        postcontext: Slots,
         records: &[SequenceLookupRecord],
     ) -> Result<Rule, Error> {
         let (lookups, note) = self.unparse_lookups(records, input.len())?;
@@ -887,41 +982,41 @@ impl<'a> Unparser<'a> {
         for sub in subs {
             match &sub {
                 SequenceContext::Format1(t) => {
-                    let cov = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let cov = self.coverage(&t.coverage()?)?;
                     for (ruleset, first) in t.seq_rule_sets().iter().zip(cov) {
                         let ruleset = ruleset.ok_or("null SubRuleSet")??;
                         for rule in all(ruleset.seq_rules().iter())? {
-                            let mut input = vec![single(first.clone())];
-                            input.extend(self.names_of(rule.input_sequence()));
-                            let r =
-                                self.chain_rule(input, vec![], vec![], rule.seq_lookup_records())?;
+                            let start = self.ff.mark();
+                            self.ff.slots.push(Slot::One(first));
+                            self.push_each(rule.input_sequence());
+                            let input = self.ff.since(start);
+                            let records = rule.seq_lookup_records();
+                            let r = self.chain_rule(input, NONE, NONE, records)?;
                             b.rules.push(r);
                         }
                     }
                 }
                 SequenceContext::Format2(t) => {
-                    let cov: HashSet<String> = coverage_glyphs(self.names, &t.coverage()?)?
-                        .into_iter()
-                        .collect();
+                    let cov: FxHashSet<G> = self.coverage(&t.coverage()?)?.into_iter().collect();
                     let inputs = self.classes(t.class_def())?;
                     for (class_id, ruleset) in t.class_seq_rule_sets().iter().enumerate() {
                         let Some(ruleset) = ruleset else { continue };
                         let ruleset = ruleset?;
-                        let inputclass = input_class(&inputs, class_id, &cov);
+                        let inputclass = self.input_class(&inputs, class_id, &cov);
                         for rule in all(ruleset.class_seq_rules().iter())? {
-                            let mut input = vec![inputclass.clone()];
-                            for c in rule.input_sequence() {
-                                input.push(class_of(&inputs, c.get())?);
-                            }
-                            let r =
-                                self.chain_rule(input, vec![], vec![], rule.seq_lookup_records())?;
+                            let start = self.ff.mark();
+                            self.ff.slots.push(inputclass.clone());
+                            self.push_classes(Some(&inputs), rule.input_sequence())?;
+                            let input = self.ff.since(start);
+                            let records = rule.seq_lookup_records();
+                            let r = self.chain_rule(input, NONE, NONE, records)?;
                             b.rules.push(r);
                         }
                     }
                 }
                 SequenceContext::Format3(t) => {
                     let input = self.coverage_slots(t.coverages().iter())?;
-                    let r = self.chain_rule(input, vec![], vec![], t.seq_lookup_records())?;
+                    let r = self.chain_rule(input, NONE, NONE, t.seq_lookup_records())?;
                     b.rules.push(r);
                 }
                 _ => return Err("unsupported SequenceContext format".into()),
@@ -935,14 +1030,16 @@ impl<'a> Unparser<'a> {
         for sub in subs {
             match &sub {
                 ChainedSequenceContext::Format1(t) => {
-                    let cov = coverage_glyphs(self.names, &t.coverage()?)?;
+                    let cov = self.coverage(&t.coverage()?)?;
                     for (ruleset, first) in t.chained_seq_rule_sets().iter().zip(cov) {
                         let ruleset = ruleset.ok_or("null ChainSubRuleSet")??;
                         for rule in all(ruleset.chained_seq_rules().iter())? {
-                            let mut input = vec![single(first.clone())];
-                            input.extend(self.names_of(rule.input_sequence()));
-                            let mut prefix = self.names_of(rule.backtrack_sequence());
-                            prefix.reverse();
+                            let start = self.ff.mark();
+                            self.ff.slots.push(Slot::One(first));
+                            self.push_each(rule.input_sequence());
+                            let input = self.ff.since(start);
+                            let prefix = self.names_of(rule.backtrack_sequence());
+                            self.ff.slots_mut(prefix).reverse();
                             let suffix = self.names_of(rule.lookahead_sequence());
                             let r =
                                 self.chain_rule(input, prefix, suffix, rule.seq_lookup_records())?;
@@ -952,37 +1049,33 @@ impl<'a> Unparser<'a> {
                 }
                 ChainedSequenceContext::Format2(t) => {
                     let backtrack = if t.backtrack_class_def_offset().is_null() {
-                        IndexMap::new()
+                        None
                     } else {
-                        self.classes(t.backtrack_class_def())?
+                        Some(self.classes(t.backtrack_class_def())?)
                     };
                     let lookahead = if t.lookahead_class_def_offset().is_null() {
-                        IndexMap::new()
+                        None
                     } else {
-                        self.classes(t.lookahead_class_def())?
+                        Some(self.classes(t.lookahead_class_def())?)
                     };
                     let inputs = self.classes(t.input_class_def())?;
-                    let cov: HashSet<String> = coverage_glyphs(self.names, &t.coverage()?)?
-                        .into_iter()
-                        .collect();
+                    let cov: FxHashSet<G> = self.coverage(&t.coverage()?)?.into_iter().collect();
                     for (class_id, ruleset) in t.chained_class_seq_rule_sets().iter().enumerate() {
                         let Some(ruleset) = ruleset else { continue };
                         let ruleset = ruleset?;
-                        let inputclass = input_class(&inputs, class_id, &cov);
+                        let inputclass = self.input_class(&inputs, class_id, &cov);
                         for rule in all(ruleset.chained_class_seq_rules().iter())? {
-                            let mut prefix = Vec::new();
-                            for c in rule.backtrack_sequence() {
-                                prefix.push(class_of(&backtrack, c.get())?);
-                            }
-                            prefix.reverse();
-                            let mut suffix = Vec::new();
-                            for c in rule.lookahead_sequence() {
-                                suffix.push(class_of(&lookahead, c.get())?);
-                            }
-                            let mut input = vec![inputclass.clone()];
-                            for c in rule.input_sequence() {
-                                input.push(class_of(&inputs, c.get())?);
-                            }
+                            let start = self.ff.mark();
+                            self.push_classes(backtrack.as_ref(), rule.backtrack_sequence())?;
+                            let prefix = self.ff.since(start);
+                            self.ff.slots_mut(prefix).reverse();
+                            let start = self.ff.mark();
+                            self.push_classes(lookahead.as_ref(), rule.lookahead_sequence())?;
+                            let suffix = self.ff.since(start);
+                            let start = self.ff.mark();
+                            self.ff.slots.push(inputclass.clone());
+                            self.push_classes(Some(&inputs), rule.input_sequence())?;
+                            let input = self.ff.since(start);
                             let r =
                                 self.chain_rule(input, prefix, suffix, rule.seq_lookup_records())?;
                             b.rules.push(r);
@@ -990,8 +1083,7 @@ impl<'a> Unparser<'a> {
                     }
                 }
                 ChainedSequenceContext::Format3(t) => {
-                    let mut prefix = self.coverage_slots(t.backtrack_coverages().iter())?;
-                    prefix.reverse();
+                    let prefix = self.reversed_coverage_slots(t.backtrack_coverages().iter())?;
                     let suffix = self.coverage_slots(t.lookahead_coverages().iter())?;
                     let input = self.coverage_slots(t.input_coverages().iter())?;
                     let r = self.chain_rule(input, prefix, suffix, t.seq_lookup_records())?;
@@ -1002,30 +1094,4 @@ impl<'a> Unparser<'a> {
         }
         Ok(b)
     }
-}
-
-/// `[g for g in inputs.get(classId, []) if g in sub.Coverage.glyphs]`
-fn input_class(
-    inputs: &IndexMap<u16, Vec<String>>,
-    class_id: usize,
-    cov: &HashSet<String>,
-) -> Vec<String> {
-    let Ok(class_id) = u16::try_from(class_id) else {
-        return Vec::new();
-    };
-    inputs
-        .get(&class_id)
-        .map(|v| v.iter().filter(|g| cov.contains(*g)).cloned().collect())
-        .unwrap_or_default()
-}
-
-/// `classes[c]` for a backtrack, lookahead or later input slot of a
-/// contextual format 2 rule. fontFeatures 1.9 keeps class 0 as a set, which
-/// crashes on a one-glyph class 0 (simoncozens/fontFeatures#75); here it is
-/// a list in glyph order, as the fix proposed there makes it.
-fn class_of(classes: &IndexMap<u16, Vec<String>>, c: u16) -> Result<Vec<String>, Error> {
-    classes
-        .get(&c)
-        .cloned()
-        .ok_or_else(|| format!("class {c} is not defined in the ClassDef").into())
 }

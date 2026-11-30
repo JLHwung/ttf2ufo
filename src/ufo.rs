@@ -2,14 +2,14 @@
 //! `Font.save(path, structure="package")` writes.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::plist::{self, Dict, Value, escape_attr};
+use crate::buf::{Buf, LONGEST_INT, write_int};
+use crate::plist::{self, Dict, Sink, Value, escape_attr};
 use crate::pyfmt::Num;
 
 /// The segment type of an on-curve point. Contours from TrueType outlines
@@ -110,92 +110,180 @@ impl Glyph {
 
     /// The .glif file, as fontTools' glifLib writes format 2.
     pub fn to_glif(&self) -> String {
-        let mut s = String::with_capacity(4096);
-        s.push_str("<?xml version='1.0' encoding='UTF-8'?>\n");
-        writeln!(
-            s,
-            "<glyph name=\"{}\" format=\"2\">",
-            escape_attr(&self.name)
-        )
-        .unwrap();
-        match (self.width, self.height) {
-            (0, 0) => {}
-            (w, 0) => writeln!(s, "  <advance width=\"{w}\"/>").unwrap(),
-            (0, h) => writeln!(s, "  <advance height=\"{h}\"/>").unwrap(),
-            (w, h) => writeln!(s, "  <advance height=\"{h}\" width=\"{w}\"/>").unwrap(),
+        // room for most glyphs, so that the buffer doesn't grow in steps
+        let mut glif = Buf::with_room(4096);
+        self.write_glif(&mut glif);
+        String::from_utf8(glif.into_vec()).expect("a .glif is written from strings")
+    }
+
+    /// Append the .glif file ([`Glyph::to_glif`]) to `out`.
+    pub(crate) fn write_glif(&self, out: &mut Buf) {
+        let s = out;
+        s.text("<?xml version='1.0' encoding='UTF-8'?>\n<glyph name=\"");
+        s.text(&escape_attr(&self.name));
+        s.text("\" format=\"2\">\n");
+        let mut num = itoa::Buffer::new();
+        if self.width != 0 || self.height != 0 {
+            s.text("  <advance");
+            if self.height != 0 {
+                s.text(" height=\"");
+                s.text(num.format(self.height));
+                s.text("\"");
+            }
+            if self.width != 0 {
+                s.text(" width=\"");
+                s.text(num.format(self.width));
+                s.text("\"");
+            }
+            s.text("/>\n");
         }
-        let mut seen = HashSet::new();
-        for u in &self.unicodes {
-            if seen.insert(*u) {
-                writeln!(s, "  <unicode hex=\"{u:04X}\"/>").unwrap();
+        for (i, u) in self.unicodes.iter().enumerate() {
+            // each code point once; a glyph has few
+            if !self.unicodes[..i].contains(u) {
+                s.text("  <unicode hex=\"");
+                write_hex(s, *u);
+                s.text("\"/>\n");
             }
         }
         for a in &self.anchors {
-            writeln!(
-                s,
-                "  <anchor x=\"{}\" y=\"{}\" name=\"{}\"/>",
-                a.x,
-                a.y,
-                escape_attr(&a.name)
-            )
-            .unwrap();
+            s.text("  <anchor x=\"");
+            s.text(num.format(a.x));
+            s.text("\" y=\"");
+            s.text(num.format(a.y));
+            s.text("\" name=\"");
+            s.text(&escape_attr(&a.name));
+            s.text("\"/>\n");
         }
-        s.push_str("  <outline>\n");
-        for contour in &self.contours {
-            s.push_str("    <contour>\n");
-            // hot path: written by hand instead of through `write!`
-            let mut num = itoa::Buffer::new();
-            for p in contour {
-                s.push_str("      <point x=\"");
-                s.push_str(num.format(p.x));
-                s.push_str("\" y=\"");
-                s.push_str(num.format(p.y));
-                match p.typ {
-                    Some(t) => {
-                        s.push_str("\" type=\"");
-                        s.push_str(t.as_str());
-                        s.push_str("\"/>\n");
-                    }
-                    None => s.push_str("\"/>\n"),
-                }
-            }
-            s.push_str("    </contour>\n");
-        }
+        s.text("  <outline>\n");
+        self.write_contours(s);
         const NAMES: [&str; 6] = [
             "xScale", "xyScale", "yxScale", "yScale", "xOffset", "yOffset",
         ];
         const DEFAULTS: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         for c in &self.components {
-            write!(s, "    <component base=\"{}\"", escape_attr(&c.base)).unwrap();
+            s.text("    <component base=\"");
+            s.text(&escape_attr(&c.base));
+            s.text("\"");
             for i in 0..6 {
                 if c.transform[i].as_f64() != DEFAULTS[i] {
-                    write!(s, " {}=\"{}\"", NAMES[i], c.transform[i].repr()).unwrap();
+                    s.text(" ");
+                    s.text(NAMES[i]);
+                    s.text("=\"");
+                    match c.transform[i] {
+                        Num::Int(value) => s.text(num.format(value)),
+                        value => s.text(&value.repr()),
+                    }
+                    s.text("\"");
                 }
             }
             if let Some(id) = &c.identifier {
-                write!(s, " identifier=\"{}\"", escape_attr(id)).unwrap();
+                s.text(" identifier=\"");
+                s.text(&escape_attr(id));
+                s.text("\"");
             }
-            s.push_str("/>\n");
+            s.text("/>\n");
         }
-        s.push_str("  </outline>\n");
+        s.text("  </outline>\n");
         if !self.lib.is_empty() {
-            s.push_str("  <lib>\n");
-            plist::write_dict(&mut s, &self.lib, 2);
-            s.push_str("  </lib>\n");
+            s.text("  <lib>\n");
+            plist::write_dict_to(s, &self.lib, 2);
+            s.text("  </lib>\n");
         }
-        s.push_str("</glyph>\n");
-        s
+        s.text("</glyph>\n");
+    }
+
+    /// Append the `<contour>` elements. A large font has tens of millions of
+    /// points, so each point is written into room made ahead, in pieces of
+    /// fixed sizes: appending pieces of varying length costs several times
+    /// more.
+    fn write_contours(&self, out: &mut Buf) {
+        const OPEN: &[u8] = b"    <contour>\n";
+        const CLOSE: &[u8] = b"    </contour>\n";
+        const X: &[u8; 16] = b"      <point x=\"";
+        const Y: &[u8; 5] = b"\" y=\"";
+        /// The end of a point element, padded, and its length.
+        type End = ([u8; 18], usize);
+        const fn end(text: &[u8]) -> End {
+            let mut padded = [0; 18];
+            let mut i = 0;
+            while i < text.len() {
+                padded[i] = text[i];
+                i += 1;
+            }
+            (padded, text.len())
+        }
+        const OFF_CURVE: End = end(b"\"/>\n");
+        const LINE: End = end(b"\" type=\"line\"/>\n");
+        const CURVE: End = end(b"\" type=\"curve\"/>\n");
+        const QCURVE: End = end(b"\" type=\"qcurve\"/>\n");
+        const LONGEST: usize = X.len() + LONGEST_INT + Y.len() + LONGEST_INT + 18;
+
+        let points: usize = self.contours.iter().map(Vec::len).sum();
+        let room = self.contours.len() * (OPEN.len() + CLOSE.len()) + points * LONGEST;
+        let buf = out.room(room);
+        let mut at = 0;
+        for contour in &self.contours {
+            buf[at..at + OPEN.len()].copy_from_slice(OPEN);
+            at += OPEN.len();
+            for p in contour {
+                buf[at..at + X.len()].copy_from_slice(X);
+                at = write_int(buf, at + X.len(), p.x);
+                buf[at..at + Y.len()].copy_from_slice(Y);
+                at = write_int(buf, at + Y.len(), p.y);
+                let (end, len) = match p.typ {
+                    None => &OFF_CURVE,
+                    Some(PointType::Line) => &LINE,
+                    Some(PointType::Curve) => &CURVE,
+                    Some(PointType::QCurve) => &QCURVE,
+                };
+                buf[at..at + 18].copy_from_slice(end);
+                at += len;
+            }
+            buf[at..at + CLOSE.len()].copy_from_slice(CLOSE);
+            at += CLOSE.len();
+        }
+        out.wrote(at);
     }
 }
 
+/// Append a code point as glifLib does: `"%04X"`.
+fn write_hex(out: &mut Buf, value: u32) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let digits = (8 - value.leading_zeros() as usize / 4).max(4);
+    for i in (0..digits).rev() {
+        out.push(HEX[(value >> (4 * i) & 15) as usize]);
+    }
+}
+
+/// fontTools' `reservedFileNames`.
+const RESERVED: &[&str] = &[
+    "con", "prn", "aux", "clock$", "nul", "a:-z:", "com1", "lpt1", "lpt2", "lpt3", "com2", "com3",
+    "com4",
+];
+
 /// fontTools.misc.filenames.userNameToFileName with suffix ".glif".
 pub fn glyph_file_name(name: &str, existing_lower: &mut HashSet<String>) -> String {
+    if let Some(file) = ascii_glyph_file_name(name) {
+        // an ASCII name without capitals is its own lower case
+        if file.bytes().any(|b| b.is_ascii_uppercase()) {
+            let lower = file.to_ascii_lowercase();
+            if !existing_lower.contains(&lower) {
+                existing_lower.insert(lower);
+                return file;
+            }
+        } else if !existing_lower.contains(&file) {
+            existing_lower.insert(file.clone());
+            return file;
+        }
+        // a clash: the general case below
+    }
+    general_glyph_file_name(name, existing_lower)
+}
+
+/// [`glyph_file_name`], for any name.
+fn general_glyph_file_name(name: &str, existing_lower: &mut HashSet<String>) -> String {
     // fontTools' list has r"\0" (backslash, zero), so NUL is not replaced
     const ILLEGAL: &[char] = &['"', '*', '+', '/', ':', '<', '>', '?', '[', '\\', ']', '|'];
-    const RESERVED: &[&str] = &[
-        "con", "prn", "aux", "clock$", "nul", "a:-z:", "com1", "lpt1", "lpt2", "lpt3", "com2",
-        "com3", "com4",
-    ];
     const SUFFIX: &str = ".glif";
     let mut user = name.to_string();
     if user.starts_with('.') {
@@ -250,11 +338,61 @@ pub fn glyph_file_name(name: &str, existing_lower: &mut HashSet<String>) -> Stri
     file
 }
 
+/// [`glyph_file_name`] before it looks for clashes, for the usual glyph
+/// name: ASCII, without control characters, and short enough that nothing
+/// is cut off. `None` for other names.
+fn ascii_glyph_file_name(name: &str) -> Option<String> {
+    const SUFFIX: &str = ".glif";
+    let bytes = name.as_bytes();
+    // every character may get a `_` after it
+    if bytes.len() > (255 - SUFFIX.len()) / 2 || !bytes.iter().all(|b| (0x20..0x7F).contains(b)) {
+        return None;
+    }
+    let mut file = String::with_capacity(2 * bytes.len() + 1 + SUFFIX.len());
+    // The part between dots that is being written starts here. A part that
+    // is a reserved name gets a `_` before it.
+    let mut part = 0;
+    let end_part = |file: &mut String, part: usize| {
+        if RESERVED.contains(&&file[part..]) {
+            file.insert(part, '_');
+        }
+    };
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'.' if i == 0 => file.push('_'),
+            b'.' => {
+                end_part(&mut file, part);
+                file.push('.');
+                part = file.len();
+            }
+            b'"' | b'*' | b'+' | b'/' | b':' | b'<' | b'>' | b'?' | b'[' | b'\\' | b']' | b'|' => {
+                file.push('_')
+            }
+            b'A'..=b'Z' => {
+                file.push(b as char);
+                file.push('_');
+            }
+            _ => file.push(b as char),
+        }
+    }
+    end_part(&mut file, part);
+    file.push_str(SUFFIX);
+    Some(file)
+}
+
 /// glifLib's `GLIFPointPen` validation that TrueType outlines can fail: a
 /// curve point after more than two off-curve points (a cubic segment with
 /// several off-curve pairs). The count restarts with each contour.
 fn check_outline(glyph: &Glyph) -> Result<(), Error> {
     for contour in &glyph.contours {
+        // TrueType outlines rarely have cubic curves; looking for one this
+        // way takes no branch per point
+        let curves = contour
+            .iter()
+            .fold(false, |any, p| any | (p.typ == Some(PointType::Curve)));
+        if !curves {
+            continue;
+        }
         let mut off_curves = 0;
         for p in contour {
             match p.typ {
@@ -331,14 +469,21 @@ impl Ufo {
     /// render each glyph only while writing it.
     pub fn to_files(&self) -> Result<BTreeMap<PathBuf, Vec<u8>>, Error> {
         let package = self.package()?;
-        let mut files: BTreeMap<PathBuf, Vec<u8>> = package.files.into_iter().collect();
-        let rendered: Vec<(PathBuf, Vec<u8>)> = package
+        let mut files: Vec<(PathBuf, Vec<u8>)> = package
             .glyphs
             .into_par_iter()
-            .map(|(path, g)| (path, g.to_glif().into_bytes()))
+            .map_init(Buf::default, |glif, (path, g)| {
+                glif.clear();
+                g.write_glif(glif);
+                // a copy of the right size; `glif` has grown to the largest
+                (path, glif.as_slice().to_vec())
+            })
             .collect();
-        files.extend(rendered);
-        Ok(files)
+        files.extend(package.files);
+        // The map is built much faster from sorted files, and comparing
+        // paths is slow: sort by the text of the path, which mostly agrees.
+        files.par_sort_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+        Ok(files.into_iter().collect())
     }
 
     /// The package's files, with the .glif files left to render: validates
@@ -373,18 +518,13 @@ impl Ufo {
                 "glyphs".into(),
             ])])),
         );
-        let mut existing = HashSet::new();
-        let mut contents = Dict::new();
+        let mut existing = HashSet::with_capacity(self.glyphs.len());
         let mut glyphs = Vec::with_capacity(self.glyphs.len());
         for g in &self.glyphs {
             let file = glyph_file_name(&g.name, &mut existing);
-            glyphs.push((Path::new("glyphs").join(&file), g));
-            contents.insert(g.name.clone(), file.into());
+            glyphs.push((PathBuf::from(format!("glyphs/{file}")), g));
         }
-        put(
-            "glyphs/contents.plist",
-            plist::to_file(&Value::Dict(contents)),
-        );
+        put("glyphs/contents.plist", contents_plist(&glyphs));
         Ok(Package { files, glyphs })
     }
 
@@ -397,7 +537,7 @@ impl Ufo {
         let package = self.package()?;
         timer.lap("serialize");
         std::fs::create_dir_all(path.join("glyphs"))?;
-        package.for_each_file(|rel, content| Ok(std::fs::write(path.join(rel), content)?))?;
+        package.for_each_file(|_, rel, content| Ok(std::fs::write(path.join(rel), content)?))?;
         timer.lap("write");
         Ok(())
     }
@@ -411,9 +551,9 @@ impl Ufo {
         timer.lap("serialize");
         std::fs::create_dir_all(path.join("glyphs"))?;
         let written = AtomicUsize::new(0);
-        package.for_each_file(|rel, content| {
+        package.for_each_file(|old, rel, content| {
             let full = path.join(rel);
-            if !same_content(&full, content) {
+            if !same_content(&full, content, old) {
                 std::fs::write(&full, content)?;
                 written.fetch_add(1, Ordering::Relaxed);
             }
@@ -438,6 +578,39 @@ impl Ufo {
     }
 }
 
+/// `glyphs/contents.plist`: a dict of glyph name -> file name, written
+/// without making the dict. `glyphs` has each glyph with its path in the
+/// package.
+fn contents_plist(glyphs: &[(PathBuf, &Glyph)]) -> String {
+    // A dict's keys are sorted, and of the glyphs with one name the last
+    // one's file is the name's value.
+    let mut entries: Vec<(&str, &Path)> = glyphs
+        .iter()
+        .map(|(path, glyph)| (glyph.name.as_str(), path.as_path()))
+        .collect();
+    if !entries.is_sorted_by(|a, b| a.0 < b.0) {
+        entries.par_sort_by_key(|&(name, _)| name);
+    }
+    plist::file_with(|out| {
+        if entries.is_empty() {
+            out.push_str("  <dict/>\n");
+            return;
+        }
+        out.push_str("  <dict>\n");
+        for (i, (name, path)) in entries.iter().enumerate() {
+            if entries.get(i + 1).is_some_and(|next| next.0 == *name) {
+                continue;
+            }
+            let file = path.file_name().and_then(|file| file.to_str());
+            plist::write_key(out, name, 1);
+            out.push_str("    <string>");
+            out.push_str(&plist::escape_text(file.expect("the path of a .glif")));
+            out.push_str("</string>\n");
+        }
+        out.push_str("  </dict>\n");
+    })
+}
+
 /// A UFO package ready to write: the top-level files and `contents.plist`
 /// rendered, the .glif files as the glyphs to render.
 struct Package<'a> {
@@ -454,36 +627,140 @@ impl Package<'_> {
             .chain(self.glyphs.iter().map(|(p, _)| p.as_path()))
     }
 
-    /// Calls `f` on every file, in parallel. Each .glif is rendered just
-    /// before `f` sees it and dropped right after, so the package's glyph
-    /// files are never all in memory at once.
+    /// Calls `f` on every file, in parallel, with a buffer for `f` to use
+    /// that is kept from file to file. Each .glif is rendered just before
+    /// `f` sees it, so the package's glyph files are never all in memory at
+    /// once.
     fn for_each_file(
         &self,
-        f: impl Fn(&Path, &[u8]) -> Result<(), Error> + Sync,
+        f: impl Fn(&mut Vec<u8>, &Path, &[u8]) -> Result<(), Error> + Sync,
     ) -> Result<(), Error> {
-        self.files
-            .par_iter()
-            .try_for_each(|(rel, content)| f(rel, content))?;
-        self.glyphs
-            .par_iter()
-            .try_for_each(|(rel, g)| f(rel, g.to_glif().as_bytes()))
+        let each = || {
+            self.files
+                .par_iter()
+                .try_for_each_init(Vec::new, |scratch, (rel, content)| f(scratch, rel, content))?;
+            self.glyphs.par_iter().try_for_each_init(
+                || (Buf::default(), Vec::new()),
+                |(glif, scratch), (rel, g)| {
+                    glif.clear();
+                    g.write_glif(glif);
+                    f(scratch, rel, glif.as_slice())
+                },
+            )
+        };
+        // The work is nearly all in the file system, which does little of
+        // it in parallel: more threads than this only get in each other's
+        // way, and creating files gets slower.
+        const IO_THREADS: usize = 4;
+        if rayon::current_num_threads() <= IO_THREADS {
+            return each();
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(IO_THREADS)
+            .build()?
+            .install(each)
     }
 }
 
 /// Whether the file at `path` already holds `content`. The length is
-/// checked first, so a changed file is usually not read.
-fn same_content(path: &Path, content: &[u8]) -> bool {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() && meta.len() == content.len() as u64 => {
-            std::fs::read(path).is_ok_and(|old| old == content)
-        }
-        _ => false,
+/// checked first, which is much cheaper than opening the file, so a changed
+/// file is usually not read. The file is read into `scratch`.
+fn same_content(path: &Path, content: &[u8], scratch: &mut Vec<u8>) -> bool {
+    use std::io::Read;
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.len() == content.len() as u64) {
+        return false;
     }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    // one byte more than the content, to see that the file ends there
+    let len = content.len() + 1;
+    if scratch.len() < len {
+        scratch.resize(len, 0);
+    }
+    let mut filled = 0;
+    while filled < len {
+        match file.read(&mut scratch[filled..len]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    &scratch[..filled] == content
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick way to a file name gives what the general one does.
+    #[test]
+    fn ascii_glyph_file_names_match_the_general_case() {
+        let names = [
+            "a",
+            "A",
+            "AE",
+            "uni4E00",
+            ".notdef",
+            ".",
+            "..",
+            "a.",
+            ".a",
+            "a..b",
+            "con",
+            "CON",
+            "con.alt",
+            "alt.con",
+            "a.aux.b",
+            "aux.",
+            ".aux",
+            "_con",
+            "con_",
+            "a:-z:",
+            "clock$",
+            "com1.lpt3",
+            "nul.NUL.nul",
+            "a b",
+            "f_f_i",
+            "A.B.C",
+            "x*y",
+            "x\\y",
+            "[x]",
+            "a|b",
+            "",
+            "com4",
+            "com5",
+            "lpt1x",
+            "a.com2",
+            "Aacute.sc",
+            "x+y?z<w>v\"u/t:s",
+        ];
+        let long = [
+            "x".repeat(125),
+            "X".repeat(125),
+            "x".repeat(126),
+            "X.".repeat(62),
+        ];
+        for name in names.into_iter().chain(long.iter().map(String::as_str)) {
+            let general = general_glyph_file_name(name, &mut HashSet::new());
+            assert_eq!(
+                glyph_file_name(name, &mut HashSet::new()),
+                general,
+                "{name:?}"
+            );
+            // and when the name is taken
+            let (mut quick, mut slow) = (HashSet::new(), HashSet::new());
+            glyph_file_name(name, &mut quick);
+            general_glyph_file_name(name, &mut slow);
+            assert_eq!(
+                glyph_file_name(name, &mut quick),
+                general_glyph_file_name(name, &mut slow),
+                "{name:?} again"
+            );
+            assert_eq!(quick, slow, "{name:?}");
+        }
+    }
 
     #[test]
     fn point_stays_small() {
