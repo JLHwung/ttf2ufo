@@ -11,7 +11,7 @@
     <key>familyName</key>
     <string>UVS Test</string>
     <key>italicAngle</key>
-    <real>0.0</real>
+    <integer>0</integer>
     <key>openTypeHeadCreated</key>
     <string>2021/04/16 04:21:07</string>
     <key>openTypeHeadFlags</key>

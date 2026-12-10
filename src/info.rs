@@ -8,6 +8,7 @@ use read_fonts::{FontRef, TableProvider};
 
 use crate::Error;
 use crate::plist::{Dict, Value};
+use crate::pyfmt::Num;
 
 /// Mac Roman 0x80..=0xFF, from Python's mac_roman codec.
 const MAC_ROMAN_HIGH: [u16; 128] = [
@@ -334,7 +335,6 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     // name
     let name = font.name()?;
     let data = name.string_data();
-    let mut records: Vec<(u16, u16, u16, u16, String)> = Vec::new();
     // nameIDs dict: insertion order of first occurrence, value of the last
     let mut name_ids: indexmap::IndexMap<(u16, u16, u16, u16), String> = indexmap::IndexMap::new();
     for record in name.name_record() {
@@ -370,8 +370,7 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             r.encoding_id(),
             r.language_id(),
         );
-        name_ids.insert(key, s.clone());
-        records.push((key.0, key.1, key.2, key.3, s));
+        name_ids.insert(key, s);
     }
     type Priority = (u16, Option<u16>, Option<u16>, Option<u16>);
     let skim = |priority: &[Priority]| -> Option<String> {
@@ -426,15 +425,15 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             set(&mut info, attr, v);
         }
     }
+    // Of the records with the same IDs the last one counts, as the UFO 3
+    // spec has it. extractor sorts (nameID, platformID, encodingID,
+    // languageID, dict) tuples, and fails when two of them compare their
+    // dicts.
+    let mut records: Vec<(u16, u16, u16, u16, String)> = name_ids
+        .into_iter()
+        .map(|((nid, pid, eid, lid), s)| (nid, pid, eid, lid, s))
+        .collect();
     records.sort();
-    // Python sorts (nameID, platformID, encodingID, languageID, dict) tuples;
-    // two records with the same IDs compare their dicts: TypeError.
-    if records
-        .windows(2)
-        .any(|w| (w[0].0, w[0].1, w[0].2, w[0].3) == (w[1].0, w[1].1, w[1].2, w[1].3))
-    {
-        return Err("duplicate name records cannot be sorted".into());
-    }
     let name_records: Vec<Value> = records
         .into_iter()
         .map(|(nid, pid, eid, lid, s)| {
@@ -580,10 +579,12 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     }
     // post
     let post = font.post()?;
+    // a whole angle as an integer, as the UFO 3 spec asks; extractor writes
+    // fontTools' float (0.0)
     set(
         &mut info,
         "italicAngle",
-        Value::Real(post.italic_angle().to_f64()),
+        Num::Float(post.italic_angle().to_f64()),
     );
     set(
         &mut info,

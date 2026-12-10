@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::pyfmt::float_repr;
+use crate::pyfmt::{Num, float_repr};
 
 /// lxml's check on every string fontTools writes as XML (plistlib and
 /// glifLib): no C0 control characters other than tab, LF and CR, and no
@@ -108,6 +108,15 @@ impl From<u32> for Value {
 impl From<f64> for Value {
     fn from(v: f64) -> Self {
         Value::Real(v)
+    }
+}
+impl From<Num> for Value {
+    /// An `<integer>` for a whole number, even one that is a float.
+    fn from(v: Num) -> Self {
+        match v.as_int() {
+            Some(i) => Value::Int(i),
+            None => Value::Real(v.as_f64()),
+        }
     }
 }
 impl From<&str> for Value {

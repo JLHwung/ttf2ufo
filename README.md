@@ -52,8 +52,9 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   disagrees with its `hmtx` left side bearing), components with their
   `public.objectLibs` flags, `public.truetype.overlap`, unicodes (in
   CPython's set order, as extractor lists them), vertical metrics, GPOS
-  anchors (mark-to-base, mark-to-mark, mark-to-ligature and cursive), and
-  per-glyph TrueType instructions with fontTools' outline hash;
+  anchors (mark-to-base, mark-to-mark, mark-to-ligature and cursive), GDEF
+  ligature carets as `caret_` anchors, and per-glyph TrueType instructions
+  with fontTools' outline hash;
 - `fontinfo.plist` (head, name, OS/2, hhea, vhea, post, gasp), with ufoLib's
   validators applied the way extractor's `RelaxedInfo` does;
 - `lib.plist`: glyph order, Unicode variation sequences, GDEF glyph
@@ -74,6 +75,8 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
   ([robotools/extractor#78](https://github.com/robotools/extractor/issues/78)).
   So is one whose string isn't valid in XML, such as one with a control
   character, which extractufo fails to write.
+- Of the name records with the same name, platform, encoding and language
+  IDs, the last one is kept, as the UFO 3 spec has it; extractufo fails.
 - An OS/2 weight class outside 1–1000 is left out; ufoLib2 rejects it, so
   extractufo fails.
 - A font without an OS/2 table, as some Apple fonts are, is extracted
@@ -124,6 +127,20 @@ or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
     `OVERLAP_SIMPLE`, which extractufo doesn't read, and for a composite
     glyph with `OVERLAP_COMPOUND` on any component, where extractufo takes
     the last component's flag.
+  - `kerning.plist` has a zero value only for an exception: a pair that
+    without it would get another value, from a pair with a group.
+    extractufo keeps every zero that a format 1 pair positioning subtable
+    or a `kern` table has.
+  - GDEF ligature carets are `caret_1`, `caret_2`, … anchors, whose `x` is
+    the caret's position and whose `y` is 0. A caret at a contour point
+    (CaretValue format 2) takes the point's `x`, and is left out when the
+    glyph has no such point, as a composite glyph has none of its own.
+  - A whole number is written as an integer, as the spec asks, where
+    fontTools has a float: `italicAngle` (extractufo writes `0.0`), a
+    component's scale (`-1.0`), and a `public.verticalOrigin` that comes
+    from float arithmetic. The outline hashes of
+    `public.truetype.instructions` are still made from fontTools' numbers,
+    as ufo2ft checks them.
 - Some data is kept, or kept right, where extractufo drops or misreads it:
   - `kerning.plist` takes only horizontal `kern` subtables (not vertical,
     cross-stream, minimum or variation ones), and adds up a pair's values

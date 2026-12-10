@@ -386,13 +386,9 @@ fn side_name(st: &Kerning, side: Side) -> Result<G, Error> {
 
 /// kerning.plist: first glyph or group -> second glyph or group -> value.
 /// Of the pairs with the same two names, the last one counts.
-fn nested(st: &Kerning, kerning: Vec<((Side, Side), i64)>) -> Result<Dict, Error> {
-    let mut pairs: Vec<(G, G, i64)> = Vec::with_capacity(kerning.len());
-    for ((l, r), v) in kerning {
-        pairs.push((side_name(st, l)?, side_name(st, r)?, v));
-    }
+fn nested(st: &Kerning, pairs: Vec<(G, G, i64)>) -> Dict {
     if pairs.is_empty() {
-        return Ok(Dict::new());
+        return Dict::new();
     }
     // Where each name comes among the names in use, sorted. Sorting the
     // pairs by that, and so by name, lets both levels of the dict be built
@@ -427,7 +423,60 @@ fn nested(st: &Kerning, kerning: Vec<((Side, Side), i64)>) -> Result<Dict, Error
             out.push((name(key >> 32), Value::Dict(seconds)));
         }
     }
-    Ok(out.into_iter().collect())
+    out.into_iter().collect()
+}
+
+/// The pairs without the zero values that the UFO 3 spec says not to store:
+/// those that aren't an exception. A pair is one when, without it, the
+/// spec's lookup finds another value for it: glyph and group, group and
+/// glyph, then group and group. `group_of` has each glyph's kerning group,
+/// for the first and the second side.
+fn drop_zero_pairs(
+    st: &Kerning,
+    pairs: Vec<(G, G, i64)>,
+    group_of: &[FxHashMap<G, G>; 2],
+) -> Vec<(G, G, i64)> {
+    // of the pairs with the same names, the last one counts
+    let mut values: FxHashMap<(G, G), i64> = pairs.iter().map(|&(l, r, v)| ((l, r), v)).collect();
+    // each side as (glyph, group): a group has no glyph
+    let side = |name: G, prefix: &str, group_of: &FxHashMap<G, G>| {
+        if st.syms.name(name).starts_with(prefix) {
+            (None, Some(name))
+        } else {
+            (Some(name), group_of.get(&name).copied())
+        }
+    };
+    let sides = |(l, r): (G, G)| {
+        (
+            side(l, "public.kern1.", &group_of[0]),
+            side(r, "public.kern2.", &group_of[1]),
+        )
+    };
+    // A pair is only an exception to pairs with more groups, so those are
+    // settled first: the zeros in the order of how many glyphs they have.
+    let mut zeros: Vec<(usize, (G, G))> = values
+        .iter()
+        .filter(|&(_, &value)| value == 0)
+        .map(|(&pair, _)| {
+            let ((l, _), (r, _)) = sides(pair);
+            (l.is_some() as usize + r.is_some() as usize, pair)
+        })
+        .collect();
+    zeros.sort_unstable();
+    for (_, pair) in zeros {
+        let ((l, l_group), (r, r_group)) = sides(pair);
+        let behind = [(l, r_group), (l_group, r), (l_group, r_group)]
+            .into_iter()
+            .filter_map(|(l, r)| Some((l?, r?)))
+            .filter(|other| *other != pair)
+            .find_map(|other| values.get(&other).copied());
+        if behind.unwrap_or(0) == 0 {
+            values.remove(&pair);
+        }
+    }
+    let mut pairs = pairs;
+    pairs.retain(|&(l, r, _)| values.contains_key(&(l, r)));
+    pairs
 }
 
 /// (kerning.plist, groups.plist) contents.
@@ -440,6 +489,8 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
     let mut kerning = Pairs::default();
     let mut pairs: Vec<((Side, Side), i64)> = Vec::new();
     let mut groups = Dict::new();
+    // each glyph's group, for the first and the second side
+    let mut group_of: [FxHashMap<G, G>; 2] = Default::default();
     if let Ok(gpos) = font.gpos() {
         let mut kerning_dicts: Vec<Vec<Pairs>> = Vec::new();
         let mut left_dicts: Vec<Vec<Classes>> = Vec::new();
@@ -498,18 +549,26 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
                 ((renamed(l, &left_rename), renamed(r, &right_rename)), v)
             })
             .collect();
-        for (classes, rename) in [
+        // only zero pairs are looked up by their glyphs' groups
+        let zeros = pairs.iter().any(|&(_, value)| value == 0);
+        for (side, (classes, rename)) in [
             (&left_classes, &left_rename),
             (&right_classes, &right_rename),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for (id, glyphs) in classes {
                 if glyphs.len() == 1 {
                     continue;
                 }
-                let side = rename.get(id).copied().unwrap_or(Side::Class(*id));
-                let name = st.syms.name(side_name(&st, side)?).to_string();
+                let group = rename.get(id).copied().unwrap_or(Side::Class(*id));
+                let group = side_name(&st, group)?;
+                if zeros {
+                    group_of[side].extend(glyphs.iter().map(|g| (*g, group)));
+                }
                 groups.insert(
-                    name,
+                    st.syms.name(group).to_string(),
                     Value::Array(glyphs.iter().map(|g| st.syms.name(*g).into()).collect()),
                 );
             }
@@ -522,8 +581,18 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
             .into_iter()
             .collect();
         groups = Dict::new();
+        group_of = Default::default();
     }
-    Ok((nested(&st, pairs)?, groups))
+    let mut named: Vec<(G, G, i64)> = Vec::with_capacity(pairs.len());
+    for ((l, r), v) in pairs {
+        named.push((side_name(&st, l)?, side_name(&st, r)?, v));
+    }
+    // A zero value is only stored for an exception, as the UFO 3 spec has
+    // it; extractor keeps every pair.
+    if named.iter().any(|&(_, _, value)| value == 0) {
+        named = drop_zero_pairs(&st, named, &group_of);
+    }
+    Ok((nested(&st, named), groups))
 }
 
 /// Add a 'kern' subtable's pairs to `pairs`. kerning.plist holds horizontal
@@ -914,6 +983,42 @@ pub fn extract_anchors(
                 }
             }
         }
+    }
+    Ok(out)
+}
+
+/// A GDEF ligature caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caret {
+    /// A coordinate (CaretValue format 1, and format 3 without its device
+    /// or variation table).
+    Coordinate(i16),
+    /// The index of one of the glyph's contour points (format 2).
+    Point(u16),
+}
+
+/// GDEF's ligature carets: glyph ID -> carets, in LigCaretList order.
+pub fn extract_carets(font: &FontRef) -> Result<Vec<(u32, Vec<Caret>)>, Error> {
+    use read_fonts::tables::gdef::CaretValue;
+    let Ok(gdef) = font.gdef() else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = gdef.lig_caret_list() else {
+        return Ok(Vec::new());
+    };
+    let list = list?;
+    let glyphs = coverage_gids(&list.coverage()?)?;
+    let mut out = Vec::new();
+    for (glyph, lig) in glyphs.into_iter().zip(list.lig_glyphs().iter()) {
+        let mut carets = Vec::new();
+        for caret in lig?.caret_values().iter() {
+            carets.push(match caret? {
+                CaretValue::Format1(c) => Caret::Coordinate(c.coordinate()),
+                CaretValue::Format2(c) => Caret::Point(c.caret_value_point_index()),
+                CaretValue::Format3(c) => Caret::Coordinate(c.coordinate()),
+            });
+        }
+        out.push((glyph, carets));
     }
     Ok(out)
 }

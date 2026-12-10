@@ -13,7 +13,7 @@
     <key>familyName</key>
     <string>IBM Plex Serif</string>
     <key>italicAngle</key>
-    <real>0.0</real>
+    <integer>0</integer>
     <key>openTypeGaspRangeRecords</key>
     <array>
       <dict>

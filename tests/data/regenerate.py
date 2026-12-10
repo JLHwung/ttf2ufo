@@ -331,7 +331,8 @@ def write_test_fonts():
     - KernCoverage.ttf: 'kern' subtables that add up, override, or aren't
       horizontal, which extractor all merges, the last value winning;
     - LigatureCarets.ttf: GDEF ligature carets in each CaretValue format,
-      mixed, missing, and on a glyph name FEA can't write;
+      mixed, missing, and on a glyph name FEA can't write, which extractor
+      makes no anchors of;
     - FeatureParams.ttf: ssXX, cvXX and size feature parameters, with names
       that need escaping, which fontFeatures leaves out;
     - BaseTable.ttf: a BASE table, with records FEA can and can't write;
@@ -349,7 +350,15 @@ def write_test_fonts():
       a GSUB with a null ScriptList, which extractor fails on, and a 'kern'
       table;
     - ControlCharacterName.ttf: a name record with a control character,
-      which extractor then fails to write.
+      which extractor then fails to write;
+    - DuplicateNames.ttf: two name records with the same IDs, which
+      extractor fails on;
+    - ZeroKerning.ttf, ZeroKernTable.ttf: zero kerning values in GPOS, one
+      of them an exception to a class pair, and in a 'kern' table, which
+      extractor all keeps;
+    - WholeNumbers.ttf: an italic angle, component scales and vertical
+      origins that are whole numbers, which extractor writes as floats, and
+      some that aren't.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -533,6 +542,15 @@ def write_test_fonts():
         "empty": [],
         "semi;lig": [(1, 100)],
     }
+    # c_t's caret is at its point 3. The outline starts at x = 50 and the
+    # left side bearing stays 0, so fontTools draws it 50 units to the left.
+    pen = TTGlyphPen(None)
+    pen.moveTo((50, 0))
+    pen.lineTo((50, 100))
+    pen.lineTo((150, 100))
+    pen.lineTo((150, 0))
+    pen.closePath()
+    font["glyf"]["c_t"] = pen.glyph()
     lcl = ot.LigCaretList()
     lcl.Coverage = ot.Coverage()
     lcl.Coverage.glyphs = list(carets)
@@ -741,6 +759,79 @@ def write_test_fonts():
     font["name"].setName("\x01", 3, 1, 0, 0)  # comes before the Windows one
     font["name"].setName("Unique", 3, 3, 1, 0x409)
     font.save(deviations / "ControlCharacterName.ttf")
+
+    font = _small_font([".notdef"], {})
+    for string in ["A first", "B last"]:  # the order the table is written in
+        rec = NameRecord()
+        rec.nameID, rec.platformID, rec.platEncID, rec.langID = 9, 3, 1, 0x409
+        rec.string = string
+        font["name"].names.append(rec)
+    font.save(deviations / "DuplicateNames.ttf")
+    from fontTools.ttLib import TTFont
+
+    saved = TTFont(deviations / "DuplicateNames.ttf")["name"].names
+    designers = [r.toUnicode() for r in saved if r.nameID == 9]
+    assert designers == ["A first", "B last"], designers
+
+    # A C is an exception to the class pair, A X and X A to nothing
+    names = [".notdef", "A", "B", "C", "D", "X"]
+    font = _small_font(names, {}, """
+        @L = [A B];
+        @R = [C D];
+        feature kern {
+            pos A C 0;
+            pos A X 0;
+            pos X A 0;
+            pos B X -10;
+            pos @L @R -50;
+        } kern;
+        """)
+    formats = [st.Format for st in font["GPOS"].table.LookupList.Lookup[0].SubTable]
+    assert formats == [1, 2], formats
+    font.save(deviations / "ZeroKerning.ttf")
+
+    font = _small_font([".notdef", "A", "B", "C"], {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    font["kern"].kernTables = []
+    # A B adds up to zero
+    for pairs in [{("A", "B"): -50, ("B", "A"): 0, ("A", "C"): -5}, {("A", "B"): 50}]:
+        st = KernTable_format_0()
+        st.coverage, st.kernTable = 0x01, pairs
+        font["kern"].kernTables.append(st)
+    font.save(deviations / "ZeroKernTable.ttf")
+
+    from fontTools.fontBuilder import FontBuilder
+
+    names = [".notdef", "tall", "arch", "half", "flipped"]
+    font = _small_font(names, {})
+    font["post"].italicAngle = -12.0
+    glyf = font["glyf"]
+    pen = TTGlyphPen(None)
+    pen.moveTo((0, 0))
+    pen.lineTo((0, 101))
+    pen.lineTo((100, 101))
+    pen.lineTo((100, 0))
+    pen.closePath()
+    glyf["tall"] = pen.glyph()
+    # only off-curve points: the highest point fontTools draws is the one
+    # between the last and the first, at y = 100.0
+    pen = TTGlyphPen(None)
+    pen.qCurveTo((0, 100), (50, 0), (100, 100), None)
+    pen.closePath()
+    glyf["arch"] = pen.glyph()
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("tall", (0.5, 0, 0, 0.5, 0, 0))
+    glyf["half"] = pen.glyph()
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("tall", (-1, 0, 0, 1, 500, 0))
+    glyf["flipped"] = pen.glyph()
+    # without a VORG table, the vertical origin is the top side bearing
+    # added to the highest point
+    fb = FontBuilder(font=font)
+    fb.setupVerticalMetrics({n: (1000, 20) for n in names})
+    fb.setupVerticalHeader()
+    font.save(deviations / "WholeNumbers.ttf")
 
 
 def main():

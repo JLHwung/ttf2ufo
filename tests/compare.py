@@ -20,9 +20,10 @@ By default extractufo is patched with the fixes ttf2ufo makes (the README's
 robotools/extractor#80 (mark anchors of any format), #78 (skip undecodable
 name records) and simoncozens/fontFeatures#75 (sets of glyph names in glyph
 order), the features.fea fixes that let feaLib compile it, and the
-fontinfo.plist and lib.plist values extractor leaves out or gets wrong
-against the UFO 3 spec. --plain leaves those out. Either way, extractor's versionMinor
-(robotools/extractor#81) is fixed, and PYTHONHASHSEED is 0.
+fontinfo.plist, lib.plist, kerning.plist and anchor values extractor leaves
+out or gets wrong against the UFO 3 spec. --plain leaves those out. Either
+way, extractor's versionMinor (robotools/extractor#81) is fixed, and
+PYTHONHASHSEED is 0.
 """
 
 import argparse
@@ -715,6 +716,120 @@ FIXES += [
         "                    )\n"
         "            lookups.append((bool(lookup.LookupFlag & 1), glyphs))\n"
         "    return lookups\n"
+    ),
+]
+# rules of the UFO 3 spec that extractor's output breaks, and one of its
+# conventions that extractor leaves out (ttf2ufo makes the same fixes)
+FIXES += [
+    (  # of the name records with the same IDs, the last one counts
+        "extractor/formats/opentype.py",
+        "    info.openTypeNameRecords = [record[-1] for record in sorted(records)]\n",
+        "    records = {record[:4]: record for record in records}\n"
+        "    info.openTypeNameRecords = [records[key][-1] for key in sorted(records)]\n",
+    ),
+    (  # a zero kerning value is only stored for an exception
+        "extractor/formats/opentype.py",
+        "        groups[name] = list(sorted(group))\n    return kerning, groups\n",
+        "        groups[name] = list(sorted(group))\n"
+        "    _dropZeroPairs(kerning, groups)\n"
+        "    return kerning, groups\n"
+        "\n"
+        "\n"
+        "def _dropZeroPairs(kerning, groups):\n"
+        '    """Remove the pairs with a value of zero that aren\'t exceptions: those\n'
+        "    that have no other value without it, as the UFO 3 spec looks a pair up\n"
+        '    (glyph and group, group and glyph, then group and group)."""\n'
+        "    prefixes = (\"public.kern1.\", \"public.kern2.\")\n"
+        "    groupOf = ({}, {})\n"
+        "    for name, members in groups.items():\n"
+        "        for glyph in members:\n"
+        "            groupOf[not name.startswith(prefixes[0])][glyph] = name\n"
+        "\n"
+        "    def sides(pair):\n"
+        "        # each side as (glyph, group): a group has no glyph\n"
+        "        return [\n"
+        "            (None, name) if name.startswith(prefix) else (name, of.get(name))\n"
+        "            for name, prefix, of in zip(pair, prefixes, groupOf)\n"
+        "        ]\n"
+        "\n"
+        "    # a pair is only an exception to pairs with more groups, so those are\n"
+        "    # settled first\n"
+        "    for glyphs in range(3):\n"
+        "        for pair in [pair for pair, value in kerning.items() if value == 0]:\n"
+        "            (l, lGroup), (r, rGroup) = sides(pair)\n"
+        "            if (l is not None) + (r is not None) != glyphs:\n"
+        "                continue\n"
+        "            behind = 0\n"
+        "            for other in ((l, rGroup), (lGroup, r), (lGroup, rGroup)):\n"
+        "                if None not in other and other != pair and other in kerning:\n"
+        "                    behind = kerning[other]\n"
+        "                    break\n"
+        "            if behind == 0:\n"
+        "                del kerning[pair]\n",
+    ),
+    (  # GDEF ligature carets as caret_1, caret_2, ... anchors: read them...
+        "extractor/formats/opentype.py",
+        "def extractAnchors(source, destination):\n",
+        "def _extractCarets(source, destination):\n"
+        '    if "GDEF" not in source or source["GDEF"].table.LigCaretList is None:\n'
+        "        return\n"
+        '    caretList = source["GDEF"].table.LigCaretList\n'
+        "    for glyphName, lig in zip(caretList.Coverage.glyphs, caretList.LigGlyph):\n"
+        "        if glyphName not in destination:\n"
+        "            continue\n"
+        "        glyph = destination[glyphName]\n"
+        "        points = [point for contour in glyph.contours for point in contour.points]\n"
+        "        for number, caret in enumerate(lig.CaretValue, 1):\n"
+        "            if caret.Format != 2:\n"
+        "                x = caret.Coordinate\n"
+        "            elif caret.CaretValuePoint < len(points):\n"
+        "                # a caret at a contour point: where the point is\n"
+        "                x = points[caret.CaretValuePoint].x\n"
+        "            else:\n"
+        "                continue\n"
+        '            glyph.appendAnchor({"x": x, "y": 0, "name": f"caret_{number}"})\n'
+        "\n"
+        "\n"
+        "def extractAnchors(source, destination):\n",
+    ),
+    (  # ...after the GPOS anchors
+        "extractor/formats/opentype.py",
+        "    if doAnchors:\n        extractAnchors(source, destination)\n",
+        "    if doAnchors:\n"
+        "        extractAnchors(source, destination)\n"
+        "        _extractCarets(source, destination)\n",
+    ),
+    (  # whole numbers as integers, not floats: the italic angle...
+        "extractor/formats/opentype.py",
+        "    info.italicAngle = post.italicAngle\n",
+        "    info.italicAngle = _wholeAsInt(post.italicAngle)\n",
+    ),
+    (
+        "extractor/formats/opentype.py",
+        "def binaryToIntList(value, start=0):\n",
+        "def _wholeAsInt(value):\n"
+        "    return int(value) if value == int(value) else value\n"
+        "\n"
+        "\n"
+        "def binaryToIntList(value, start=0):\n",
+    ),
+    (  # ...the vertical origin...
+        "extractor/formats/opentype.py",
+        "                destinationGlyph.verticalOrigin = tsb + yMax\n",
+        "                destinationGlyph.verticalOrigin = _wholeAsInt(tsb + yMax)\n",
+    ),
+    (  # ...and the components' transformations, once the outline hashes of
+        # the glyph programs are made, which have fontTools' floats
+        "extractor/formats/opentype.py",
+        "        _extractCarets(source, destination)\n",
+        "        _extractCarets(source, destination)\n"
+        "    if doGlyphs:\n"
+        "        from fontTools.misc.transform import Transform\n"
+        "\n"
+        "        for glyph in destination:\n"
+        "            for component in glyph.components:\n"
+        "                whole = map(_wholeAsInt, component.transformation)\n"
+        "                component.transformation = Transform(*whole)\n",
     ),
 ]
 # features.fea fixes, so that feaLib can compile it (ttf2ufo makes the same)

@@ -281,11 +281,12 @@ pub fn extract_glyphs(
                     None => control_y_max(&glyf, &loca, num, id, None, 0, &mut y_max)?,
                 }
                 if let Some(y_max) = y_max {
-                    let origin = match add(Num::Int(tsb), y_max) {
-                        Num::Int(i) => Value::Int(i),
-                        Num::Float(f) => Value::Real(f),
-                    };
-                    glyph.lib.insert("public.verticalOrigin".into(), origin);
+                    // a whole number as an integer, as the UFO 3 spec asks,
+                    // though the arithmetic gave a float
+                    let origin = add(Num::Int(tsb), y_max);
+                    glyph
+                        .lib
+                        .insert("public.verticalOrigin".into(), origin.into());
                 }
             }
         }

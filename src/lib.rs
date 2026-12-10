@@ -160,6 +160,33 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
         glyphs[gid as usize].anchors.extend(anchors);
     }
 
+    // GDEF ligature carets, which extractor leaves out, as the UFO 3 spec
+    // names them: caret_1, caret_2, ... anchors, whose x is the position. A
+    // caret at a contour point (CaretValue format 2) takes the point's x;
+    // a composite glyph has no points of its own, so such a caret is left
+    // out.
+    for (gid, carets) in layout::extract_carets(&font)? {
+        let Some(glyph) = glyphs.get_mut(gid as usize) else {
+            continue;
+        };
+        for (i, caret) in carets.into_iter().enumerate() {
+            let x = match caret {
+                layout::Caret::Coordinate(x) => Some(x as i64),
+                layout::Caret::Point(index) => {
+                    let mut points = glyph.contours.iter().flatten();
+                    points.nth(index as usize).map(|p| p.x as i64)
+                }
+            };
+            if let Some(x) = x {
+                glyph.anchors.push(ufo::Anchor {
+                    x,
+                    y: 0,
+                    name: format!("caret_{}", i + 1),
+                });
+            }
+        }
+    }
+
     timer.lap("instructions, anchors");
     Ok(Ufo {
         info,

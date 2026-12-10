@@ -85,6 +85,17 @@ impl Num {
         }
     }
 
+    /// The value as an integer, if it is a whole number. The UFO 3 spec
+    /// asks not to write a float that an integer stands for as well, as
+    /// fontTools does (`0.0`, `-1.0`).
+    pub fn as_int(self) -> Option<i64> {
+        match self {
+            Num::Int(i) => Some(i),
+            Num::Float(f) if f.fract() == 0.0 && f.abs() < 1e15 => Some(f as i64),
+            Num::Float(_) => None,
+        }
+    }
+
     /// Python's `repr` of the value.
     pub fn repr(self) -> String {
         match self {

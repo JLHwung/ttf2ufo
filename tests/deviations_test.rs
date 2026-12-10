@@ -199,6 +199,23 @@ fn ligature_carets() {
     assert!(ufo.features.contains(gdef), "{}", ufo.features);
 }
 
+/// extractor makes no anchors of GDEF ligature carets; in UFO 3 they are
+/// `caret_` anchors. A caret at a contour point is where fontTools draws
+/// the point, and is left out when the glyph has no such point.
+#[test]
+fn ligature_caret_anchors() {
+    let ufo = extract("LigatureCarets");
+    assert_eq!(anchors(&ufo, "f_i"), [anchor(300, 0, "caret_1")]);
+    assert_eq!(
+        anchors(&ufo, "f_f_i"),
+        [anchor(250, 0, "caret_1"), anchor(500, 0, "caret_2")]
+    );
+    assert_eq!(anchors(&ufo, "c_t"), [anchor(100, 0, "caret_1")]);
+    assert_eq!(anchors(&ufo, "mixed"), [anchor(100, 0, "caret_1")]);
+    assert_eq!(anchors(&ufo, "empty"), []);
+    assert_eq!(anchors(&ufo, "semi;lig"), [anchor(100, 0, "caret_1")]);
+}
+
 /// fontFeatures leaves feature parameters out of features.fea.
 #[test]
 fn feature_params() {
@@ -391,4 +408,61 @@ fn control_character_name_record_is_skipped() {
         ufo.info.get("openTypeNameUniqueID"),
         Some(&Value::Str("Unique".into()))
     );
+}
+
+/// extractor fails on name records with the same IDs: it sorts them, and
+/// can't compare two. In UFO 3 the last one counts.
+#[test]
+fn last_of_duplicate_name_records() {
+    let ufo = extract("DuplicateNames");
+    let last = Value::Str("B last".into());
+    assert_eq!(ufo.info.get("openTypeNameDesigner"), Some(&last));
+    let Some(Value::Array(records)) = ufo.info.get("openTypeNameRecords") else {
+        panic!("no name records")
+    };
+    let designers: Vec<&Value> = records
+        .iter()
+        .filter_map(|record| match record {
+            Value::Dict(record) if record["nameID"] == Value::Int(9) => Some(&record["string"]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(designers, [&last]);
+}
+
+/// extractor keeps every zero kerning value. UFO 3 stores one only for an
+/// exception: A C is one to the class pair, A X and X A are to nothing. In
+/// a 'kern' table, which has no classes, no zero is one, whether it is
+/// stored or the sum of two subtables' values.
+#[test]
+fn zero_kerning_values() {
+    let pair = |l: &str, r: &str, v| (l.to_string(), r.to_string(), v);
+    assert_eq!(
+        kerning(&extract("ZeroKerning")),
+        [
+            pair("A", "C", 0),
+            pair("B", "X", -10),
+            pair("public.kern1.A", "public.kern2.C", -50)
+        ]
+    );
+    assert_eq!(kerning(&extract("ZeroKernTable")), [pair("A", "C", -5)]);
+}
+
+/// extractor writes fontTools' floats; UFO 3 asks for an integer where a
+/// float is a whole number: the italic angle, a component's scale, and a
+/// vertical origin that comes from float arithmetic. Other floats stay.
+#[test]
+fn whole_floats_are_integers() {
+    let ufo = extract("WholeNumbers");
+    assert_eq!(ufo.info.get("italicAngle"), Some(&Value::Int(-12)));
+    let origin = |glyph: &str| ufo.glyph(glyph).expect(glyph).lib["public.verticalOrigin"].clone();
+    assert_eq!(origin("tall"), Value::Int(121));
+    assert_eq!(origin("arch"), Value::Int(120));
+    assert_eq!(origin("flipped"), Value::Int(121));
+    assert_eq!(origin("half"), Value::Real(70.5));
+    let glif = |glyph: &str| ufo.glyph(glyph).expect(glyph).to_glif();
+    let flipped = "<component base=\"tall\" xScale=\"-1\" xOffset=\"500\" identifier";
+    assert!(glif("flipped").contains(flipped), "{}", glif("flipped"));
+    let half = "<component base=\"tall\" xScale=\"0.5\" yScale=\"0.5\" identifier";
+    assert!(glif("half").contains(half), "{}", glif("half"));
 }
