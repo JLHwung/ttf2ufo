@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use read_fonts::tables::gpos::{
-    AnchorTable, Gpos, MarkBasePos, MarkMarkPos, PairPos, PositionLookup, PositionSubtables,
+    AnchorTable, CursivePos, Gpos, MarkBasePos, MarkLigPos, MarkLigPosFormat1, MarkMarkPos,
+    PairPos, PositionLookup, PositionSubtables,
 };
 use read_fonts::types::Tag;
 use read_fonts::{FontRef, TableProvider};
@@ -54,8 +55,12 @@ struct Kerning<'a> {
     ids: Vec<ClassId>,
 }
 
-/// `_makeScriptOrder`: script tags, sorted.
+/// `_makeScriptOrder`: script tags, sorted. A null ScriptList, which extractor
+/// fails on, has none.
 fn script_order(gpos: &Gpos) -> Result<Vec<String>, Error> {
+    if gpos.script_list_offset().is_null() {
+        return Ok(Vec::new());
+    }
     let mut scripts: Vec<String> = gpos
         .script_list()?
         .script_records()
@@ -66,8 +71,13 @@ fn script_order(gpos: &Gpos) -> Result<Vec<String>, Error> {
     Ok(scripts)
 }
 
-/// `_gatherLookupIndexes`: script -> lookup indexes of the given features.
+/// `_gatherLookupIndexes`: script -> lookup indexes of the given features. A
+/// null ScriptList or FeatureList, which extractor fails on, has none.
 fn gather_lookup_indexes(gpos: &Gpos, tags: &[&str]) -> Result<HashMap<String, Vec<usize>>, Error> {
+    if gpos.script_list_offset().is_null() || gpos.feature_list_offset().is_null() {
+        let scripts = script_order(gpos)?;
+        return Ok(scripts.into_iter().map(|s| (s, Vec::new())).collect());
+    }
     let feature_list = gpos.feature_list()?;
     let records = feature_list.feature_records();
     let desired: Vec<usize> = records
@@ -376,13 +386,9 @@ fn side_name(st: &Kerning, side: Side) -> Result<G, Error> {
 
 /// kerning.plist: first glyph or group -> second glyph or group -> value.
 /// Of the pairs with the same two names, the last one counts.
-fn nested(st: &Kerning, kerning: Vec<((Side, Side), i64)>) -> Result<Dict, Error> {
-    let mut pairs: Vec<(G, G, i64)> = Vec::with_capacity(kerning.len());
-    for ((l, r), v) in kerning {
-        pairs.push((side_name(st, l)?, side_name(st, r)?, v));
-    }
+fn nested(st: &Kerning, pairs: Vec<(G, G, i64)>) -> Dict {
     if pairs.is_empty() {
-        return Ok(Dict::new());
+        return Dict::new();
     }
     // Where each name comes among the names in use, sorted. Sorting the
     // pairs by that, and so by name, lets both levels of the dict be built
@@ -417,7 +423,60 @@ fn nested(st: &Kerning, kerning: Vec<((Side, Side), i64)>) -> Result<Dict, Error
             out.push((name(key >> 32), Value::Dict(seconds)));
         }
     }
-    Ok(out.into_iter().collect())
+    out.into_iter().collect()
+}
+
+/// The pairs without the zero values that the UFO 3 spec says not to store:
+/// those that aren't an exception. A pair is one when, without it, the
+/// spec's lookup finds another value for it: glyph and group, group and
+/// glyph, then group and group. `group_of` has each glyph's kerning group,
+/// for the first and the second side.
+fn drop_zero_pairs(
+    st: &Kerning,
+    pairs: Vec<(G, G, i64)>,
+    group_of: &[FxHashMap<G, G>; 2],
+) -> Vec<(G, G, i64)> {
+    // of the pairs with the same names, the last one counts
+    let mut values: FxHashMap<(G, G), i64> = pairs.iter().map(|&(l, r, v)| ((l, r), v)).collect();
+    // each side as (glyph, group): a group has no glyph
+    let side = |name: G, prefix: &str, group_of: &FxHashMap<G, G>| {
+        if st.syms.name(name).starts_with(prefix) {
+            (None, Some(name))
+        } else {
+            (Some(name), group_of.get(&name).copied())
+        }
+    };
+    let sides = |(l, r): (G, G)| {
+        (
+            side(l, "public.kern1.", &group_of[0]),
+            side(r, "public.kern2.", &group_of[1]),
+        )
+    };
+    // A pair is only an exception to pairs with more groups, so those are
+    // settled first: the zeros in the order of how many glyphs they have.
+    let mut zeros: Vec<(usize, (G, G))> = values
+        .iter()
+        .filter(|&(_, &value)| value == 0)
+        .map(|(&pair, _)| {
+            let ((l, _), (r, _)) = sides(pair);
+            (l.is_some() as usize + r.is_some() as usize, pair)
+        })
+        .collect();
+    zeros.sort_unstable();
+    for (_, pair) in zeros {
+        let ((l, l_group), (r, r_group)) = sides(pair);
+        let behind = [(l, r_group), (l_group, r), (l_group, r_group)]
+            .into_iter()
+            .filter_map(|(l, r)| Some((l?, r?)))
+            .filter(|other| *other != pair)
+            .find_map(|other| values.get(&other).copied());
+        if behind.unwrap_or(0) == 0 {
+            values.remove(&pair);
+        }
+    }
+    let mut pairs = pairs;
+    pairs.retain(|&(l, r, _)| values.contains_key(&(l, r)));
+    pairs
 }
 
 /// (kerning.plist, groups.plist) contents.
@@ -430,6 +489,8 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
     let mut kerning = Pairs::default();
     let mut pairs: Vec<((Side, Side), i64)> = Vec::new();
     let mut groups = Dict::new();
+    // each glyph's group, for the first and the second side
+    let mut group_of: [FxHashMap<G, G>; 2] = Default::default();
     if let Ok(gpos) = font.gpos() {
         let mut kerning_dicts: Vec<Vec<Pairs>> = Vec::new();
         let mut left_dicts: Vec<Vec<Classes>> = Vec::new();
@@ -488,18 +549,26 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
                 ((renamed(l, &left_rename), renamed(r, &right_rename)), v)
             })
             .collect();
-        for (classes, rename) in [
+        // only zero pairs are looked up by their glyphs' groups
+        let zeros = pairs.iter().any(|&(_, value)| value == 0);
+        for (side, (classes, rename)) in [
             (&left_classes, &left_rename),
             (&right_classes, &right_rename),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             for (id, glyphs) in classes {
                 if glyphs.len() == 1 {
                     continue;
                 }
-                let side = rename.get(id).copied().unwrap_or(Side::Class(*id));
-                let name = st.syms.name(side_name(&st, side)?).to_string();
+                let group = rename.get(id).copied().unwrap_or(Side::Class(*id));
+                let group = side_name(&st, group)?;
+                if zeros {
+                    group_of[side].extend(glyphs.iter().map(|g| (*g, group)));
+                }
                 groups.insert(
-                    name,
+                    st.syms.name(group).to_string(),
                     Value::Array(glyphs.iter().map(|g| st.syms.name(*g).into()).collect()),
                 );
             }
@@ -512,8 +581,120 @@ pub fn extract_kerning(font: &FontRef, names: &GlyphOrder) -> Result<(Dict, Dict
             .into_iter()
             .collect();
         groups = Dict::new();
+        group_of = Default::default();
     }
-    Ok((nested(&st, pairs)?, groups))
+    let mut named: Vec<(G, G, i64)> = Vec::with_capacity(pairs.len());
+    for ((l, r), v) in pairs {
+        named.push((side_name(&st, l)?, side_name(&st, r)?, v));
+    }
+    // A zero value is only stored for an exception, as the UFO 3 spec has
+    // it; extractor keeps every pair.
+    if named.iter().any(|&(_, _, value)| value == 0) {
+        named = drop_zero_pairs(&st, named, &group_of);
+    }
+    Ok((nested(&st, named), groups))
+}
+
+/// Add a 'kern' subtable's pairs to `pairs`. kerning.plist holds horizontal
+/// kerning only. extractor merges every subtable, a later value replacing an
+/// earlier one; OpenType adds them unless the subtable has the override bit.
+fn merge_kern_subtable(pairs: &mut Pairs, table: Pairs, apple: bool, coverage: u64) {
+    let (usable, overrides) = if apple {
+        // not vertical, cross-stream or variation
+        (coverage & 0xE0 == 0, false)
+    } else {
+        // horizontal, not minimum or cross-stream; bit 3 is "override"
+        (coverage & 0x07 == 0x01, coverage & 0x08 != 0)
+    };
+    if !usable {
+        eprintln!("  Skipping a 'kern' subtable with coverage {coverage:#04x}");
+        return;
+    }
+    for (pair, value) in table {
+        match pairs.get_mut(&pair) {
+            Some(total) if !overrides => *total += value,
+            _ => {
+                pairs.insert(pair, value);
+            }
+        }
+    }
+}
+
+/// A big-endian unsigned integer of `n` bytes at `at`.
+fn kern_be(d: &[u8], at: usize, n: usize) -> Result<usize, Error> {
+    let bytes = d.get(at..at + n).ok_or("bad 'kern' subtable")?;
+    Ok(bytes.iter().fold(0usize, |v, b| v << 8 | *b as usize))
+}
+
+/// The nonzero pairs of a class-based 'kern' subtable (format 2, OpenType
+/// and Apple), whose `header` bytes come before the format's fields. The
+/// class tables hold byte offsets from the subtable's start: a left glyph's
+/// row in the kerning array, a right glyph's column. A glyph outside a class
+/// table, or whose left offset is before the array, isn't kerned.
+fn kern_format_2(sub: &[u8], header: usize, syms: &mut Syms) -> Result<Pairs, Error> {
+    let (left, right, array) = (
+        kern_be(sub, header + 2, 2)?,
+        kern_be(sub, header + 4, 2)?,
+        kern_be(sub, header + 6, 2)?,
+    );
+    let classes = |at: usize| -> Result<Vec<(usize, usize)>, Error> {
+        let first = kern_be(sub, at, 2)?;
+        (0..kern_be(sub, at + 2, 2)?)
+            .map(|i| Ok((first + i, kern_be(sub, at + 4 + 2 * i, 2)?)))
+            .collect()
+    };
+    let (left, right) = (classes(left)?, classes(right)?);
+    let mut pairs = Pairs::default();
+    for &(l, row) in left.iter().filter(|(_, row)| *row >= array) {
+        for &(r, column) in &right {
+            let value = kern_be(sub, row + column, 2)? as u16 as i16 as i64;
+            if value != 0 {
+                let mut side = |g: usize| Side::Glyph(syms.glyph(g as u32));
+                pairs.insert((side(l), side(r)), value);
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// The nonzero pairs of a compact class-based 'kern' subtable (Apple's
+/// format 3): a left and a right class per glyph, and per pair of classes
+/// an index into the kerning values.
+fn kern_format_3(sub: &[u8], header: usize, syms: &mut Syms) -> Result<Pairs, Error> {
+    let glyphs = kern_be(sub, header, 2)?;
+    let (values, left_classes, right_classes) = (
+        kern_be(sub, header + 2, 1)?,
+        kern_be(sub, header + 3, 1)?,
+        kern_be(sub, header + 4, 1)?,
+    );
+    let values_at = header + 6;
+    let left_at = values_at + 2 * values;
+    let right_at = left_at + glyphs;
+    let index_at = right_at + glyphs;
+    let class = |at: usize, g: usize, count: usize| -> Result<usize, Error> {
+        let c = kern_be(sub, at + g, 1)?;
+        if c >= count {
+            return Err("'kern' class out of range".into());
+        }
+        Ok(c)
+    };
+    let mut pairs = Pairs::default();
+    for l in 0..glyphs {
+        let lc = class(left_at, l, left_classes)?;
+        for r in 0..glyphs {
+            let rc = class(right_at, r, right_classes)?;
+            let index = kern_be(sub, index_at + lc * right_classes + rc, 1)?;
+            if index >= values {
+                return Err("'kern' value index out of range".into());
+            }
+            let value = kern_be(sub, values_at + 2 * index, 2)? as u16 as i16 as i64;
+            if value != 0 {
+                let mut side = |g: usize| Side::Glyph(syms.glyph(g as u32));
+                pairs.insert((side(l), side(r)), value);
+            }
+        }
+    }
+    Ok(pairs)
 }
 
 /// `_extractOpenTypeKerningFromKern`, over fontTools' `kern` decompile: the
@@ -547,11 +728,32 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
                 (length, format)
             }
         };
-        if format != 0 {
-            return Err(format!("'kern' subtable format {format} has no version").into());
-        }
         length = length.min(data.len());
         let sub = &data[..length];
+        if format != 0 {
+            // fontTools keeps other formats as bytes, whose header is read
+            // by the table version; extractor fails on them
+            data = &data[length..];
+            let header = if apple_header { 8 } else { 6 };
+            let table = match format {
+                2 => kern_format_2(sub, header, syms),
+                3 => kern_format_3(sub, header, syms),
+                _ => {
+                    eprintln!("  Skipping a 'kern' subtable of format {format}");
+                    continue;
+                }
+            };
+            let (Ok(coverage), Ok(table)) = (be(sub, if apple_header { 4 } else { 5 }, 1), table)
+            else {
+                eprintln!("  Skipping a malformed 'kern' subtable of format {format}");
+                continue;
+            };
+            merge_kern_subtable(&mut pairs, table, apple_header, coverage);
+            continue;
+        }
+        // fontTools keeps one byte of the coverage field: the high byte of an
+        // Apple subtable's, the low byte of an OpenType one's
+        let coverage = be(sub, if apple { 4 } else { 5 }, 1)?;
         let body = if apple {
             &sub[8.min(sub.len())..]
         } else {
@@ -563,10 +765,12 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
             &sub[6.min(sub.len())..]
         };
         let n = be(body, 0, 2)? as usize;
+        // fontTools' kernTable: the last value of a pair in the subtable
+        let mut table = Pairs::default();
         for i in 0..n {
             let p = 8 + 6 * i;
             let value = be(body, p + 4, 2)? as u16 as i16 as i64;
-            pairs.insert(
+            table.insert(
                 (
                     Side::Glyph(syms.glyph(be(body, p, 2)? as u32)),
                     Side::Glyph(syms.glyph(be(body, p + 2, 2)? as u32)),
@@ -575,6 +779,7 @@ fn kern_table(d: &[u8], syms: &mut Syms) -> Result<Pairs, Error> {
             );
         }
         data = &data[length..];
+        merge_kern_subtable(&mut pairs, table, apple, coverage);
     }
     Ok(pairs)
 }
@@ -683,5 +888,183 @@ pub fn extract_anchors(
             });
         }
     }
+
+    // Mark-to-ligature lookups, which extractor skips: a group per class of
+    // each subtable, numbered after the others, so that their names stay.
+    // A ligature's anchors are named as ufo2ft reads them, with the
+    // component number: Anchor-N_1, Anchor-N_2, ...
+    let mut groups: Vec<LigatureGroup> = Vec::new();
+    for index in lookups_by_script(&gpos, &["mark", "mkmk"])?
+        .into_iter()
+        .flatten()
+    {
+        let lookup = gpos_lookup(&gpos, index)?;
+        if !matches!(lookup.lookup_type(), 5 | 9) {
+            continue;
+        }
+        let PositionSubtables::MarkToLig(subtables) = lookup.subtables()? else {
+            continue;
+        };
+        for t in subtables.iter() {
+            let MarkLigPos::Format1(t) = t? else {
+                continue;
+            };
+            groups.extend(ligature_groups(&t, names)?);
+        }
+    }
+    for (i, (ligatures, marks)) in groups.iter().enumerate() {
+        let gi = all.len() + i;
+        for (glyph, anchors) in ligatures {
+            for (component, (x, y)) in anchors {
+                out.entry(glyph.clone()).or_default().push(Anchor {
+                    x: *x,
+                    y: *y,
+                    name: format!("Anchor-{gi}_{component}"),
+                });
+            }
+        }
+        for (glyph, (x, y)) in marks {
+            out.entry(glyph.clone()).or_default().push(Anchor {
+                x: *x,
+                y: *y,
+                name: format!("_Anchor-{gi}"),
+            });
+        }
+    }
+
+    // Cursive lookups of the curs feature, which extractor skips: entry and
+    // exit anchors as ufo2ft reads them, numbered when there are several
+    // lookups (entry.1, entry.2, ...), with the direction of the lookup's
+    // RightToLeft flag (.RTL or .LTR) so that ufo2ft doesn't guess it from
+    // the glyphs' scripts.
+    let mut cursive: Vec<(bool, IndexMap<String, CursiveAnchors>)> = Vec::new();
+    for index in lookups_by_script(&gpos, &["curs"])?.into_iter().flatten() {
+        let lookup = gpos_lookup(&gpos, index)?;
+        if !matches!(lookup.lookup_type(), 3 | 9) {
+            continue;
+        }
+        let PositionSubtables::Cursive(subtables) = lookup.subtables()? else {
+            continue;
+        };
+        let xy = |a: &AnchorTable| (a.x_coordinate() as i64, a.y_coordinate() as i64);
+        // as in OpenType, a glyph's first subtable is the one that applies
+        let mut glyphs = IndexMap::new();
+        for t in subtables.iter() {
+            let CursivePos::Format1(t) = t? else {
+                continue;
+            };
+            let coverage = coverage_glyphs(names, &t.coverage()?)?;
+            for (glyph, record) in coverage.into_iter().zip(t.entry_exit_record()) {
+                if glyphs.contains_key(&glyph) {
+                    continue;
+                }
+                let entry = record.entry_anchor(t.offset_data()).transpose()?;
+                let exit = record.exit_anchor(t.offset_data()).transpose()?;
+                glyphs.insert(glyph, (entry.map(|a| xy(&a)), exit.map(|a| xy(&a))));
+            }
+        }
+        cursive.push((lookup.lookup_flag().to_bits() & 1 != 0, glyphs));
+    }
+    for (i, (rtl, glyphs)) in cursive.iter().enumerate() {
+        let number = if cursive.len() > 1 {
+            format!(".{}", i + 1)
+        } else {
+            String::new()
+        };
+        let direction = if *rtl { "RTL" } else { "LTR" };
+        for (glyph, (entry, exit)) in glyphs {
+            for (kind, anchor) in [("entry", entry), ("exit", exit)] {
+                if let Some((x, y)) = anchor {
+                    out.entry(glyph.clone()).or_default().push(Anchor {
+                        x: *x,
+                        y: *y,
+                        name: format!("{kind}{number}.{direction}"),
+                    });
+                }
+            }
+        }
+    }
     Ok(out)
+}
+
+/// A GDEF ligature caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caret {
+    /// A coordinate (CaretValue format 1, and format 3 without its device
+    /// or variation table).
+    Coordinate(i16),
+    /// The index of one of the glyph's contour points (format 2).
+    Point(u16),
+}
+
+/// GDEF's ligature carets: glyph ID -> carets, in LigCaretList order.
+pub fn extract_carets(font: &FontRef) -> Result<Vec<(u32, Vec<Caret>)>, Error> {
+    use read_fonts::tables::gdef::CaretValue;
+    let Ok(gdef) = font.gdef() else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = gdef.lig_caret_list() else {
+        return Ok(Vec::new());
+    };
+    let list = list?;
+    let glyphs = coverage_gids(&list.coverage()?)?;
+    let mut out = Vec::new();
+    for (glyph, lig) in glyphs.into_iter().zip(list.lig_glyphs().iter()) {
+        let mut carets = Vec::new();
+        for caret in lig?.caret_values().iter() {
+            carets.push(match caret? {
+                CaretValue::Format1(c) => Caret::Coordinate(c.coordinate()),
+                CaretValue::Format2(c) => Caret::Point(c.caret_value_point_index()),
+                CaretValue::Format3(c) => Caret::Coordinate(c.coordinate()),
+            });
+        }
+        out.push((glyph, carets));
+    }
+    Ok(out)
+}
+
+/// A glyph's entry and exit anchors in a cursive lookup.
+type CursiveAnchors = (Option<(i64, i64)>, Option<(i64, i64)>);
+
+/// A mark-to-ligature class: each ligature's (component number from 1,
+/// anchor) pairs, and the marks' anchors.
+type LigatureGroup = (
+    IndexMap<String, Vec<(usize, (i64, i64))>>,
+    IndexMap<String, (i64, i64)>,
+);
+
+/// The anchor groups of a mark-to-ligature subtable, one per mark class.
+fn ligature_groups(t: &MarkLigPosFormat1, names: &GlyphOrder) -> Result<Vec<LigatureGroup>, Error> {
+    let xy = |a: &AnchorTable| (a.x_coordinate() as i64, a.y_coordinate() as i64);
+    let lig_cov = coverage_glyphs(names, &t.ligature_coverage()?)?;
+    let mark_cov = coverage_glyphs(names, &t.mark_coverage()?)?;
+    let classes = t.mark_class_count() as usize;
+    let mut groups: Vec<LigatureGroup> = vec![Default::default(); classes];
+    let array = t.ligature_array()?;
+    for (glyph, attach) in lig_cov.iter().zip(array.ligature_attaches().iter()) {
+        let attach = attach?;
+        for (ci, record) in attach.component_records().iter().enumerate() {
+            let record = record?;
+            let anchors = record.ligature_anchors(attach.offset_data());
+            for (class, anchor) in anchors.iter().enumerate().take(classes) {
+                if let Some(anchor) = anchor {
+                    let anchor = xy(&anchor?);
+                    groups[class]
+                        .0
+                        .entry(glyph.clone())
+                        .or_default()
+                        .push((ci + 1, anchor));
+                }
+            }
+        }
+    }
+    let marks = t.mark_array()?;
+    for (glyph, record) in mark_cov.iter().zip(marks.mark_records()) {
+        let class = record.mark_class() as usize;
+        if class < classes {
+            let anchor = xy(&record.mark_anchor(marks.offset_data())?);
+            groups[class].1.insert(glyph.clone(), anchor);
+        }
+    }
+    Ok(groups)
 }

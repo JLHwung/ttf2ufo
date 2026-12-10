@@ -7,13 +7,14 @@
 //! statements of a block.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, G, Ref, Routine, Rule, RuleKind, Slot, Syms, ValueRecord,
-    sub_lookup_type,
+    Anchors, Attachment, BaseAxis, FeaName, FeatRef, FeatureParams, FontFeatures, G, LigCaret,
+    LigatureAttachment, Ref, Routine, Rule, RuleKind, Slot, Syms, ValueRecord, sub_lookup_type,
 };
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
@@ -23,7 +24,10 @@ const SHIFT: usize = 4;
 
 fn pad(out: &mut String, spaces: usize) {
     const SPACES: &str = "                ";
-    out.push_str(&SPACES[..spaces]);
+    match SPACES.get(..spaces) {
+        Some(pad) => out.push_str(pad),
+        None => out.extend(std::iter::repeat_n(' ', spaces)),
+    }
 }
 
 fn int(out: &mut String, value: impl itoa::Integer) {
@@ -75,6 +79,129 @@ impl Block {
         }
         out.push('\n');
     }
+
+    /// Writes a `NestedBlock`, such as `featureNames { ... };`, as a
+    /// statement of this block; `body` writes its statements.
+    fn nested(&mut self, out: &mut String, name: &str, body: impl FnOnce(&mut String, &mut Block)) {
+        self.statement(out);
+        // feaLib indents the first line twice, as the block it is in
+        // indents it too
+        pad(out, self.indent);
+        out.push_str(name);
+        out.push_str(" {\n");
+        let mut block = Block {
+            indent: self.indent + SHIFT,
+            empty: true,
+        };
+        body(out, &mut block);
+        block.end(out);
+        pad(out, self.indent);
+        out.push_str("};\n");
+    }
+}
+
+/// `BaseAxis.asFea` at one level of indentation.
+fn base_axis_fea(axis: &BaseAxis) -> String {
+    let direction = if axis.vertical { "Vert" } else { "Horiz" };
+    let scripts: Vec<String> = axis
+        .scripts
+        .iter()
+        .map(|(script, tag, coords)| {
+            let coords: Vec<String> = coords.iter().map(i16::to_string).collect();
+            format!("{script} {tag} {}", coords.join(" "))
+        })
+        .collect();
+    let minmax: Vec<String> = axis
+        .minmax
+        .iter()
+        .map(|(script, lang, min, max)| {
+            format!("\n{direction}Axis.MinMax {script} {lang} {min}, {max};")
+        })
+        .collect();
+    format!(
+        "{direction}Axis.BaseTagList {};\n    {direction}Axis.BaseScriptList {};{}",
+        axis.tags.join(" "),
+        scripts.join(", "),
+        minmax.join("\n")
+    )
+}
+
+/// `name` (or `sizemenuname`) statements for the records of a name ID.
+fn name_statements(out: &mut String, block: &mut Block, keyword: &str, names: &[FeaName]) {
+    for (platform, encoding, language, string) in names {
+        block.statement(out);
+        out.push_str(keyword);
+        out.push(' ');
+        // `NameRecord.asFea`'s `simplify_name_attributes`
+        match (platform, encoding, language) {
+            (3, 1, 1033) => {}
+            (1, 0, 0) => out.push_str("1 "),
+            _ => write!(out, "{platform} {encoding} {language} ").unwrap(),
+        }
+        out.push('"');
+        out.push_str(string);
+        out.push_str("\";");
+    }
+}
+
+/// The statements of a feature's parameters, as feaLib's AST writes them;
+/// fontFeatures leaves the parameters out.
+fn params_statements(out: &mut String, block: &mut Block, params: &FeatureParams) {
+    match params {
+        FeatureParams::StylisticSet(names) => {
+            block.nested(out, "featureNames", |out, block| {
+                name_statements(out, block, "name", names)
+            });
+        }
+        FeatureParams::CharacterVariant { blocks, characters } => {
+            block.nested(out, "cvParameters", |out, block| {
+                for (name, names) in blocks {
+                    block.nested(out, name, |out, block| {
+                        name_statements(out, block, "name", names)
+                    });
+                }
+                for c in characters {
+                    block.statement(out);
+                    write!(out, "Character {c:#x};").unwrap();
+                }
+            });
+        }
+        FeatureParams::Size {
+            design_size,
+            subfamily_id,
+            range_start,
+            range_end,
+            menu_names,
+        } => {
+            // SizeParameters.asFea, on fontTools' values in points
+            let points = |d: u16| d as f64 / 10.0;
+            block.statement(out);
+            write!(out, "parameters {:.1} {subfamily_id}", points(*design_size)).unwrap();
+            if *range_start != 0 || *range_end != 0 {
+                let decipoints = |d: u16| (points(d) * 10.0).trunc() as i64;
+                write!(
+                    out,
+                    " {} {}",
+                    decipoints(*range_start),
+                    decipoints(*range_end)
+                )
+                .unwrap();
+            }
+            out.push(';');
+            name_statements(out, block, "sizemenuname", menu_names);
+        }
+    }
+}
+
+/// Whether feaLib's lexer reads `g` as one glyph name: a name start
+/// character, then name characters. FEA can't write other names, such as
+/// ones with `;`.
+fn fea_expressible(g: &str) -> bool {
+    let mut chars = g.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || "_+*:.^~!".contains(c))
+        && chars.all(|c| c.is_ascii_alphanumeric() || "_.+*:^~!/-".contains(c))
 }
 
 /// `GlyphClass(...).asFea()`
@@ -471,19 +598,14 @@ impl Writer<'_, '_> {
                 RuleKind::Attachment(att) if !att.is_cursive() => {
                     top.statement(out);
                     let mut block = Block::new(1);
-                    for (pos, glyphs) in sort_by_anchor(&att.marks) {
-                        let key = (att.fullname.clone(), glyphs);
-                        if !self.st.mark_classes_done.contains(&key) {
-                            block.statement(out);
-                            out.push_str("markClass ");
-                            glyphref(out, &self.ff.syms, &key.1);
-                            out.push(' ');
-                            anchor(out, pos);
-                            out.push_str(" @");
-                            out.push_str(&att.fullname);
-                            out.push(';');
-                            self.st.mark_classes_done.insert(key);
-                        }
+                    self.mark_class(out, &mut block, &att.fullname, &att.marks);
+                    block.end(out);
+                }
+                RuleKind::LigatureAttachment(att) => {
+                    top.statement(out);
+                    let mut block = Block::new(1);
+                    for (name, marks) in &att.classes {
+                        self.mark_class(out, &mut block, name, marks);
                     }
                     block.end(out);
                 }
@@ -542,6 +664,25 @@ impl Writer<'_, '_> {
             self.ff.arena[rid].mark_filtering_set_as_class = Some(class);
         }
         Ok(())
+    }
+
+    /// The `markClass` statements of a mark class, one per anchor position,
+    /// that haven't been written yet.
+    fn mark_class(&mut self, out: &mut String, block: &mut Block, name: &str, marks: &Anchors) {
+        for (pos, glyphs) in sort_by_anchor(marks) {
+            let key = (name.to_string(), glyphs);
+            if !self.st.mark_classes_done.contains(&key) {
+                block.statement(out);
+                out.push_str("markClass ");
+                glyphref(out, &self.ff.syms, &key.1);
+                out.push(' ');
+                anchor(out, pos);
+                out.push_str(" @");
+                out.push_str(name);
+                out.push(';');
+                self.st.mark_classes_done.insert(key);
+            }
+        }
     }
 
     /// `Routine.asFeaAST`, serialised: a lookup block, or only its
@@ -655,6 +796,10 @@ impl Writer<'_, '_> {
                 self.attachment(out, att, level);
                 Ok(())
             }
+            RuleKind::LigatureAttachment(att) => {
+                self.ligature_attachment(out, att, level);
+                Ok(())
+            }
             RuleKind::Chaining {
                 input,
                 precontext,
@@ -743,6 +888,48 @@ impl Writer<'_, '_> {
                 out.push_str(&att.fullname);
                 out.push(';');
             }
+        }
+        block.end(out);
+    }
+
+    /// A mark-to-ligature rule, serialised: a `pos ligature` statement
+    /// (feaLib's `MarkLigPosStatement`) per ligature, as feaLib keeps only
+    /// one per glyph. Each component has its anchors with their mark
+    /// classes, or `<anchor NULL>`; anchors of a mark class without marks,
+    /// which is never defined, are left out.
+    fn ligature_attachment(&self, out: &mut String, att: &LigatureAttachment, level: usize) {
+        let syms = &self.ff.syms;
+        let mut block = Block::new(level + 1);
+        for (glyph, components) in &att.ligatures {
+            block.statement(out);
+            out.push_str("pos ligature ");
+            syms.write(out, *glyph);
+            for (i, anchors) in components.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                    pad(out, (level + 2) * SHIFT);
+                    out.push_str("ligComponent");
+                }
+                let mut none = true;
+                for (class, pos) in anchors {
+                    let (name, marks) = &att.classes[*class];
+                    if marks.is_empty() {
+                        continue;
+                    }
+                    none = false;
+                    out.push('\n');
+                    pad(out, (level + 3) * SHIFT);
+                    anchor(out, *pos);
+                    out.push_str(" mark @");
+                    out.push_str(name);
+                }
+                if none {
+                    out.push('\n');
+                    pad(out, (level + 3) * SHIFT);
+                    out.push_str("<anchor NULL>");
+                }
+            }
+            out.push(';');
         }
         block.end(out);
     }
@@ -919,9 +1106,82 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         }
     }
 
-    // add_gdef: the unparser never fills ff.glyphclasses.
+    // add_gdef; FEA's order is base, ligature, mark, component
     top.statement(&mut out);
-    out.push_str("table GDEF {\n    GlyphClassDef [], [], [], [];\n} GDEF;\n");
+    out.push_str("table GDEF {\n    GlyphClassDef ");
+    for (i, category) in ["base", "ligature", "mark", "component"]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push('[');
+        let mut first = true;
+        for &(glyph, c) in &ff.glyphclasses {
+            // a name FEA can't write would make the whole file fail; the
+            // glyph keeps its category in public.openTypeCategories
+            if c == category && fea_expressible(ff.syms.name(glyph)) {
+                if !first {
+                    out.push(' ');
+                }
+                first = false;
+                ff.syms.write(&mut out, glyph);
+            }
+        }
+        out.push(']');
+    }
+    out.push(';');
+    // ligature carets, which fontFeatures leaves out
+    for (glyph, carets) in &ff.lig_carets {
+        if !fea_expressible(ff.syms.name(*glyph)) {
+            continue;
+        }
+        out.push_str("\n    ");
+        out.push_str(match carets {
+            LigCaret::ByPos(_) => "LigatureCaretByPos ",
+            LigCaret::ByIndex(_) => "LigatureCaretByIndex ",
+        });
+        ff.syms.write(&mut out, *glyph);
+        match carets {
+            LigCaret::ByPos(values) => {
+                for &value in values {
+                    out.push(' ');
+                    int(&mut out, value);
+                }
+            }
+            LigCaret::ByIndex(values) => {
+                for &value in values {
+                    out.push(' ');
+                    int(&mut out, value);
+                }
+            }
+        }
+        out.push(';');
+    }
+    out.push_str("\n} GDEF;\n");
+    // OS/2 version 5's optical size range, which fontinfo.plist can't hold,
+    // in twips as the FEA spec has it (feaLib 4.61 reads points:
+    // fonttools/fonttools#4446)
+    if let Some((lower, upper)) = ff.optical_size {
+        top.statement(&mut out);
+        write!(
+            out,
+            "table OS/2 {{\n    LowerOpSize {lower};\n    UpperOpSize {upper};\n}} OS/2;\n"
+        )
+        .unwrap();
+    }
+    // the BASE table, which fontFeatures leaves out, as feaLib's BaseAxis
+    // writes it (MinMax lines unindented, blank lines between them)
+    if !ff.base_axes.is_empty() {
+        top.statement(&mut out);
+        out.push_str("table BASE {");
+        for axis in &ff.base_axes {
+            out.push_str("\n    ");
+            out.push_str(&base_axis_fea(axis));
+        }
+        out.push_str("\n} BASE;\n");
+    }
 
     // Partition routines by rule type.
     let mut chaining: Vec<bool> = ff
@@ -1013,11 +1273,15 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
         }
     }
 
+    // feature parameters go first in the first block written for the tag,
+    // or in a block of their own at the end
+    let mut params = std::mem::take(&mut w.ff.feature_params);
     for (tag, refs) in &w.ff.features {
         for r in refs {
             if w.ff.arena[r.routine].rules.is_empty() {
                 continue; // no lookup block was written for it
             }
+            let params = params.shift_remove(tag);
             let name = &w.ff.arena[r.routine].name;
             if name.is_empty() {
                 return Err("a feature references an unnamed routine".into());
@@ -1033,6 +1297,9 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
             out.push_str(tag);
             out.push_str(" {\n");
             let mut body = Block::new(1);
+            if let Some(params) = &params {
+                params_statements(&mut out, &mut body, params);
+            }
             if let Some((script, lang)) = languages {
                 body.statement(&mut out);
                 out.push_str("script ");
@@ -1055,6 +1322,20 @@ pub fn as_fea(ff: &mut FontFeatures) -> Result<String, Error> {
             out.push_str(tag);
             out.push_str(";\n");
         }
+    }
+
+    for (tag, params) in &params {
+        let tag = tag.trim();
+        top.statement(&mut out);
+        out.push_str("feature ");
+        out.push_str(tag);
+        out.push_str(" {\n");
+        let mut body = Block::new(1);
+        params_statements(&mut out, &mut body, params);
+        body.end(&mut out);
+        out.push_str("} ");
+        out.push_str(tag);
+        out.push_str(";\n");
     }
 
     Ok(out)

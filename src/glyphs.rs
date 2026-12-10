@@ -165,6 +165,13 @@ pub fn extract_glyphs(
         match loca.get_glyf(id, &glyf)? {
             None => {}
             Some(TtGlyph::Simple(g)) => {
+                // OVERLAP_SIMPLE, which extractor doesn't read; written only
+                // when set, as there is no overlap in most glyphs
+                if g.has_overlapping_contours() {
+                    glyph
+                        .lib
+                        .insert("public.truetype.overlap".into(), true.into());
+                }
                 // fontTools' glyph set shifts x by (hmtx lsb - stored xMin)
                 let offset = lsb - g.x_min() as i32;
                 read_points(&g, flags, pts);
@@ -236,7 +243,9 @@ pub fn extract_glyphs(
                         c.flags.contains(CompositeGlyphFlags::USE_MY_METRICS).into(),
                     );
                     object_libs.insert(identifier.clone(), Value::Dict(flags));
-                    overlap = c.flags.contains(CompositeGlyphFlags::OVERLAP_COMPOUND);
+                    // OVERLAP_COMPOUND belongs on the first component; any
+                    // will do (extractor takes the last component's flag)
+                    overlap |= c.flags.contains(CompositeGlyphFlags::OVERLAP_COMPOUND);
                     glyph.components.push(Component {
                         base,
                         transform,
@@ -272,11 +281,12 @@ pub fn extract_glyphs(
                     None => control_y_max(&glyf, &loca, num, id, None, 0, &mut y_max)?,
                 }
                 if let Some(y_max) = y_max {
-                    let origin = match add(Num::Int(tsb), y_max) {
-                        Num::Int(i) => Value::Int(i),
-                        Num::Float(f) => Value::Real(f),
-                    };
-                    glyph.lib.insert("public.verticalOrigin".into(), origin);
+                    // a whole number as an integer, as the UFO 3 spec asks,
+                    // though the arithmetic gave a float
+                    let origin = add(Num::Int(tsb), y_max);
+                    glyph
+                        .lib
+                        .insert("public.verticalOrigin".into(), origin.into());
                 }
             }
         }

@@ -13,7 +13,7 @@
     <key>familyName</key>
     <string>IBM Plex Serif</string>
     <key>italicAngle</key>
-    <real>0.0</real>
+    <integer>0</integer>
     <key>openTypeGaspRangeRecords</key>
     <array>
       <dict>
@@ -491,6 +491,8 @@
         <string>How razorback-jumping frogs can level six piqued gymnasts!</string>
       </dict>
     </array>
+    <key>openTypeNameSampleText</key>
+    <string>How razorback-jumping frogs can level six piqued gymnasts!</string>
     <key>openTypeNameUniqueID</key>
     <string>IBM;IBMPlexSerif-Text;2.006;2020</string>
     <key>openTypeNameVersion</key>
@@ -504,6 +506,11 @@
       <integer>7</integer>
       <integer>8</integer>
       <integer>29</integer>
+    </array>
+    <key>openTypeOS2FamilyClass</key>
+    <array>
+      <integer>0</integer>
+      <integer>0</integer>
     </array>
     <key>openTypeOS2Panose</key>
     <array>

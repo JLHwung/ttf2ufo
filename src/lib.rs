@@ -102,6 +102,17 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
     let (info, mut lib) = info::extract_info(&font)?;
     timer.lap("info");
 
+    // GDEF glyph classes, which extractor leaves out
+    if let Some(categories) = otl::glyph_categories(&font, &names)?
+        && !categories.is_empty()
+    {
+        let dict = categories
+            .into_iter()
+            .map(|(glyph, category)| (glyph, category.into()))
+            .collect();
+        lib.insert("public.openTypeCategories".into(), Value::Dict(dict));
+    }
+
     // extractOpenTypeGlyphs + extractUnicodeVariationSequences
     let char_map = cmap::char_map_with(&font, &cmap, names.len())?;
     timer.lap("cmap");
@@ -147,6 +158,33 @@ pub fn extract(data: &[u8]) -> Result<Ufo, Error> {
             .gid(&glyph)
             .ok_or_else(|| format!("anchor for missing glyph {glyph}"))?;
         glyphs[gid as usize].anchors.extend(anchors);
+    }
+
+    // GDEF ligature carets, which extractor leaves out, as the UFO 3 spec
+    // names them: caret_1, caret_2, ... anchors, whose x is the position. A
+    // caret at a contour point (CaretValue format 2) takes the point's x;
+    // a composite glyph has no points of its own, so such a caret is left
+    // out.
+    for (gid, carets) in layout::extract_carets(&font)? {
+        let Some(glyph) = glyphs.get_mut(gid as usize) else {
+            continue;
+        };
+        for (i, caret) in carets.into_iter().enumerate() {
+            let x = match caret {
+                layout::Caret::Coordinate(x) => Some(x as i64),
+                layout::Caret::Point(index) => {
+                    let mut points = glyph.contours.iter().flatten();
+                    points.nth(index as usize).map(|p| p.x as i64)
+                }
+            };
+            if let Some(x) = x {
+                glyph.anchors.push(ufo::Anchor {
+                    x,
+                    y: 0,
+                    name: format!("caret_{}", i + 1),
+                });
+            }
+        }
     }
 
     timer.lap("instructions, anchors");

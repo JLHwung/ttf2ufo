@@ -20,7 +20,8 @@ use read_fonts::tables::layout::{
 use read_fonts::types::{BigEndian, GlyphId16};
 
 use super::model::{
-    Attachment, FeatRef, FontFeatures, G, Ref, Routine, Rule, RuleKind, Slot, Slots, ValueRecord,
+    Attachment, FeatRef, FontFeatures, G, LigatureAttachment, Ref, Routine, Rule, RuleKind, Slot,
+    Slots, ValueRecord,
 };
 use super::tables::{Classes, GdefInfo, class_defs, coverage_glyphs};
 use crate::Error;
@@ -895,11 +896,55 @@ impl<'a, 'n> Unparser<'a, 'n> {
         Ok(b)
     }
 
-    /// `unparseMarkToLigature`: fontFeatures only dumps the subtables as XML
-    /// comments ("unparsable"), which `asFea` never prints, so the routine
-    /// has no rules and only its name and flags reach the output.
-    fn mark_to_ligature(&mut self, _subs: Vec<MarkLigPos>) -> Result<Routine, Error> {
-        self.start("MarkToLigature")
+    /// `unparseMarkToLigature`. fontFeatures only dumps the subtables as XML
+    /// comments ("unparsable"), which `asFea` never prints; here each
+    /// subtable is a rule. Its mark classes are named after the routine and
+    /// numbered through the lookup, rather than with `gensym`, so that the
+    /// names of later lookups don't change.
+    fn mark_to_ligature(&mut self, subs: Vec<MarkLigPos>) -> Result<Routine, Error> {
+        let mut b = self.start("MarkToLigature")?;
+        let mut n = 0;
+        for sub in subs {
+            let MarkLigPos::Format1(t) = &sub else {
+                return Err("unsupported MarkLigPos format".into());
+            };
+            let mark_cov = self.coverage(&t.mark_coverage()?)?;
+            let lig_cov = self.coverage(&t.ligature_coverage()?)?;
+            let marks = t.mark_array()?;
+            let class_count = t.mark_class_count() as usize;
+            let mut classes = Vec::new();
+            for c in 0..class_count {
+                let name = format!("{}_{}", b.name, n + c);
+                classes.push((name, self.mark_array(&marks, &mark_cov, c as u16)?));
+            }
+            n += class_count;
+            let array = t.ligature_array()?;
+            let mut ligatures = Vec::new();
+            for (i, attach) in array.ligature_attaches().iter().enumerate() {
+                let attach = attach?;
+                let glyph = lig_cov.get(i).ok_or("ligature coverage too short")?;
+                let mut components = Vec::new();
+                for record in attach.component_records().iter() {
+                    let record = record?;
+                    let mut anchors = Vec::new();
+                    for (c, anchor) in record
+                        .ligature_anchors(attach.offset_data())
+                        .iter()
+                        .enumerate()
+                    {
+                        if let Some(anchor) = anchor {
+                            anchors.push((c, anchor_xy(&anchor?)));
+                        }
+                    }
+                    components.push(anchors);
+                }
+                ligatures.push((*glyph, components));
+            }
+            let att = LigatureAttachment { classes, ligatures };
+            b.rules
+                .push(self.rule(RuleKind::LigatureAttachment(Box::new(att))));
+        }
+        Ok(b)
     }
 
     fn mark_to_mark(&mut self, subs: Vec<MarkMarkPos>) -> Result<Routine, Error> {

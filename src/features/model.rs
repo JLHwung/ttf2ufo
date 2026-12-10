@@ -128,6 +128,23 @@ pub struct Attachment {
     pub force_markmark: bool,
 }
 
+/// Glyphs and their anchor positions.
+pub type Anchors = FxIndexMap<G, (i32, i32)>;
+
+/// A ligature component's anchors: (mark class index, position).
+pub type ComponentAnchors = Vec<(usize, (i32, i32))>;
+
+/// A mark-to-ligature subtable (fontFeatures has no rule for it, and writes
+/// nothing): one mark class per mark class of the subtable, and for each
+/// ligature, per component, the anchor of each class that has one.
+#[derive(Clone, Debug)]
+pub struct LigatureAttachment {
+    /// (mark class name, marks and their anchors)
+    pub classes: Vec<(String, Anchors)>,
+    /// (ligature, per component: (class index, anchor))
+    pub ligatures: Vec<(G, Vec<ComponentAnchors>)>,
+}
+
 impl Attachment {
     pub fn is_cursive(&self) -> bool {
         self.base_name == "cursive_entry" || self.base_name == "entry"
@@ -151,6 +168,7 @@ pub enum RuleKind {
         valuerecords: [ValueRecord; 2],
     },
     Attachment(Box<Attachment>),
+    LigatureAttachment(Box<LigatureAttachment>),
     Chaining {
         input: Slots,
         precontext: Slots,
@@ -182,6 +200,7 @@ impl Rule {
             RuleKind::Substitution { .. } => "Substitution",
             RuleKind::Positioning { .. } => "Positioning",
             RuleKind::Attachment(_) => "Attachment",
+            RuleKind::LigatureAttachment(_) => "LigatureAttachment",
             RuleKind::Chaining { .. } => "Chaining",
         }
     }
@@ -196,6 +215,7 @@ impl Rule {
             RuleKind::Substitution { .. } => sub_lookup_type(self, slots).unwrap_or(0),
             RuleKind::Positioning { glyphs, .. } => pos_lookup_type(*glyphs),
             RuleKind::Attachment(a) => a.is_cursive() as u32,
+            RuleKind::LigatureAttachment(_) => 0,
             RuleKind::Chaining { .. } => 1,
         }
     }
@@ -282,6 +302,68 @@ pub struct FontFeatures<'a> {
     pub routines: Vec<usize>,
     /// `ff.features`: feature tag -> references, in insertion order.
     pub features: IndexMap<String, Vec<FeatRef>>,
+    /// `ff.glyphclasses`: glyph -> GDEF category, from `GDEFUnparser`.
+    pub glyphclasses: Vec<(G, &'static str)>,
+    /// GDEF ligature carets, in LigCaretList order (fontFeatures leaves
+    /// them out).
+    pub lig_carets: Vec<(G, LigCaret)>,
+    /// Feature parameters by feature tag, from the first feature record of
+    /// the tag that has them (fontFeatures leaves them out).
+    pub feature_params: IndexMap<String, FeatureParams>,
+    /// The BASE table's axes, as FEA can write them.
+    pub base_axes: Vec<BaseAxis>,
+    /// OS/2 version 5's (usLowerOpticalPointSize, usUpperOpticalPointSize)
+    /// in twips, which fontinfo.plist has no field for.
+    pub optical_size: Option<(u16, u16)>,
+}
+
+/// A BASE axis as feaLib's `BaseAxis` holds it.
+#[derive(Clone, Debug, Default)]
+pub struct BaseAxis {
+    pub vertical: bool,
+    /// BaseTagList
+    pub tags: Vec<String>,
+    /// BaseScriptList: (script, default baseline tag, a coordinate per tag)
+    pub scripts: Vec<(String, String, Vec<i16>)>,
+    /// MinMax: (script, language or `dflt`, min, max)
+    pub minmax: Vec<(String, String, i16, i16)>,
+}
+
+/// A name record as FEA writes it: (platform, encoding, language, escaped
+/// string).
+pub type FeaName = (u16, u16, u16, String);
+
+/// A feature's FeatureParams table.
+#[derive(Clone, Debug)]
+pub enum FeatureParams {
+    /// `ssXX`: the names of the UINameID.
+    StylisticSet(Vec<FeaName>),
+    /// `cvXX`: the name blocks that have a name ID (FeatUILabelNameID,
+    /// FeatUITooltipTextNameID, SampleTextNameID, then a ParamUILabelNameID
+    /// per named parameter), and the characters.
+    CharacterVariant {
+        blocks: Vec<(&'static str, Vec<FeaName>)>,
+        characters: Vec<u32>,
+    },
+    /// `size`, in decipoints, and the names of the SubfamilyNameID.
+    Size {
+        design_size: u16,
+        subfamily_id: u16,
+        range_start: u16,
+        range_end: u16,
+        menu_names: Vec<FeaName>,
+    },
+}
+
+/// The carets of one ligature, as FEA can write them: all by position
+/// (CaretValue formats 1 and 3, the device table of 3 dropped) or all by
+/// contour point (format 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LigCaret {
+    /// `LigatureCaretByPos`
+    ByPos(Vec<i16>),
+    /// `LigatureCaretByIndex`
+    ByIndex(Vec<u16>),
 }
 
 impl<'a> FontFeatures<'a> {
@@ -292,6 +374,11 @@ impl<'a> FontFeatures<'a> {
             arena: Vec::new(),
             routines: Vec::new(),
             features: IndexMap::new(),
+            glyphclasses: Vec::new(),
+            lig_carets: Vec::new(),
+            feature_params: IndexMap::new(),
+            base_axes: Vec::new(),
+            optical_size: None,
         }
     }
 

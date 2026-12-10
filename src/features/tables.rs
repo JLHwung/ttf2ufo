@@ -6,14 +6,19 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use read_fonts::tables::gdef::Gdef;
-use read_fonts::tables::layout::{ClassDef, CoverageTable};
-use read_fonts::{FontRef, TableProvider};
+use indexmap::IndexMap;
 
-use super::model::{G, Syms};
+use read_fonts::tables::base::MinMax;
+use read_fonts::tables::gdef::{CaretValue, Gdef};
+use read_fonts::tables::layout::{ClassDef, CoverageTable, FeatureParams as ReadParams};
+use read_fonts::types::Tag;
+use read_fonts::{FontRef, ReadError, TableProvider};
+
+use super::model::{BaseAxis, FeatureParams, G, LigCaret, Syms};
 use crate::Error;
 use crate::fx::{FxHashMap, FxIndexMap};
-use crate::otl::coverage_gids;
+use crate::info::fea_names;
+use crate::otl::{coverage_gids, glyph_category, glyph_class_def, tag_str};
 
 /// `Coverage.glyphs` as fontTools' `Coverage.postRead` builds it.
 pub(crate) fn coverage_glyphs(syms: &mut Syms, cov: &CoverageTable) -> Result<Vec<G>, Error> {
@@ -55,6 +60,23 @@ pub(crate) fn class_defs(syms: &mut Syms, cd: &ClassDef) -> Result<ClassDefs, Er
         }
     }
     Ok(defs)
+}
+
+/// fontFeatures' `GDEFUnparser`: the glyphs of GDEF's GlyphClassDef with
+/// their categories, in `classDefs` order (see
+/// [`crate::otl::glyph_categories`]). Empty when the font has no
+/// GlyphClassDef.
+pub(crate) fn glyph_categories(
+    font: &FontRef,
+    syms: &mut Syms,
+) -> Result<Vec<(G, &'static str)>, Error> {
+    let Some(cd) = glyph_class_def(font)? else {
+        return Ok(Vec::new());
+    };
+    Ok(class_defs(syms, &cd)?
+        .into_iter()
+        .filter_map(|(glyph, cls)| Some((glyph, glyph_category(cls)?)))
+        .collect())
 }
 
 /// `GTableUnparser._invertClassDef`: class -> glyphs, in first-seen order,
@@ -112,6 +134,200 @@ impl Classes {
                 .collect()
         }))
     }
+}
+
+/// GDEF's ligature carets, in LigCaretList order. A ligature without
+/// carets, or whose carets mix positions (formats 1 and 3) and contour
+/// points (format 2), which FEA can't write, is left out.
+pub(crate) fn lig_carets(font: &FontRef, syms: &mut Syms) -> Result<Vec<(G, LigCaret)>, Error> {
+    let Ok(gdef) = font.gdef() else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = gdef.lig_caret_list() else {
+        return Ok(Vec::new());
+    };
+    let list = list?;
+    let glyphs = coverage_glyphs(syms, &list.coverage()?)?;
+    let mut out = Vec::new();
+    for (glyph, lig) in glyphs.into_iter().zip(list.lig_glyphs().iter()) {
+        let (mut pos, mut index) = (Vec::new(), Vec::new());
+        for caret in lig?.caret_values().iter() {
+            match caret? {
+                CaretValue::Format1(c) => pos.push(c.coordinate()),
+                CaretValue::Format2(c) => index.push(c.caret_value_point_index()),
+                CaretValue::Format3(c) => pos.push(c.coordinate()),
+            }
+        }
+        match (pos.is_empty(), index.is_empty()) {
+            (false, true) => out.push((glyph, LigCaret::ByPos(pos))),
+            (true, false) => out.push((glyph, LigCaret::ByIndex(index))),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The FeatureParams of GSUB's, then GPOS's, feature records, by tag: for
+/// each tag, those of its first record that has any. Only the tags fontTools
+/// knows parameters for are read (`size`, `ss01`-`ss20`, `cv01`-`cv99`), and
+/// a stylistic set whose UINameID is 0 is left out.
+pub(crate) fn feature_params(font: &FontRef) -> Result<IndexMap<String, FeatureParams>, Error> {
+    let mut lists = Vec::new();
+    if font.table_data(Tag::new(b"GSUB")).is_some() {
+        let gsub = font.gsub()?;
+        if !gsub.feature_list_offset().is_null() {
+            lists.push(gsub.feature_list()?);
+        }
+    }
+    if font.table_data(Tag::new(b"GPOS")).is_some() {
+        let gpos = font.gpos()?;
+        if !gpos.feature_list_offset().is_null() {
+            lists.push(gpos.feature_list()?);
+        }
+    }
+    let mut out = IndexMap::new();
+    for list in lists {
+        for record in list.feature_records() {
+            let tag = record.feature_tag();
+            let raw = tag.to_be_bytes();
+            let number = std::str::from_utf8(&raw[2..])
+                .ok()
+                .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse::<u16>().ok());
+            let known = match (&raw[..2], number) {
+                (b"ss", Some(1..=20)) | (b"cv", Some(1..=99)) => true,
+                _ => &raw == b"size",
+            };
+            let tag = tag_str(tag);
+            if !known || out.contains_key(&tag) {
+                continue;
+            }
+            let Some(params) = record.feature(list.offset_data())?.feature_params() else {
+                continue;
+            };
+            let params = match params? {
+                ReadParams::StylisticSet(p) => {
+                    let id = p.ui_name_id().to_u16();
+                    if id == 0 {
+                        continue;
+                    }
+                    FeatureParams::StylisticSet(fea_names(font, id)?)
+                }
+                ReadParams::CharacterVariant(p) => {
+                    let mut blocks = Vec::new();
+                    for (block, id) in [
+                        ("FeatUILabelNameID", p.feat_ui_label_name_id()),
+                        ("FeatUITooltipTextNameID", p.feat_ui_tooltip_text_name_id()),
+                        ("SampleTextNameID", p.sample_text_name_id()),
+                    ] {
+                        if id.to_u16() != 0 {
+                            blocks.push((block, fea_names(font, id.to_u16())?));
+                        }
+                    }
+                    let first = p.first_param_ui_label_name_id().to_u16();
+                    for i in 0..p.num_named_parameters() {
+                        let id = first.wrapping_add(i);
+                        blocks.push(("ParamUILabelNameID", fea_names(font, id)?));
+                    }
+                    let characters = p.character().iter().map(|c| c.get().to_u32()).collect();
+                    FeatureParams::CharacterVariant { blocks, characters }
+                }
+                ReadParams::Size(p) => {
+                    let id = p.name_entry();
+                    FeatureParams::Size {
+                        design_size: p.design_size(),
+                        subfamily_id: p.identifier(),
+                        range_start: p.range_start(),
+                        range_end: p.range_end(),
+                        menu_names: if id == 0 {
+                            Vec::new()
+                        } else {
+                            fea_names(font, id)?
+                        },
+                    }
+                }
+            };
+            out.insert(tag, params);
+        }
+    }
+    Ok(out)
+}
+
+/// The BASE table's axes as FEA can write them: a script needs BaseValues
+/// with a coordinate per baseline tag, and a MinMax both coordinates; other
+/// scripts and MinMax records are left out, as are an axis's FeatMinMax
+/// records and what BaseCoord formats 2 and 3 add to the coordinate. An
+/// axis without baseline tags or scripts is left out.
+pub(crate) fn base_axes(font: &FontRef) -> Result<Vec<BaseAxis>, Error> {
+    if font.table_data(Tag::new(b"BASE")).is_none() {
+        return Ok(Vec::new());
+    }
+    let base = font.base()?;
+    let tag = |t: Tag| tag_str(t).trim_end().to_string();
+    let mut out = Vec::new();
+    for (vertical, axis) in [(false, base.horiz_axis()), (true, base.vert_axis())] {
+        let Some(axis) = axis else { continue };
+        let axis = axis?;
+        let Some(tags) = axis.base_tag_list() else {
+            continue;
+        };
+        if axis.base_script_list_offset().is_null() {
+            continue;
+        }
+        let tags: Vec<String> = tags?.baseline_tags().iter().map(|t| tag(t.get())).collect();
+        let list = axis.base_script_list()?;
+        let mut scripts = Vec::new();
+        let mut minmax = Vec::new();
+        for record in list.base_script_records() {
+            if record.base_script_offset().is_null() {
+                continue;
+            }
+            let script = record.base_script(list.offset_data())?;
+            let Some(values) = script.base_values() else {
+                continue;
+            };
+            let values = values?;
+            let offsets = values.base_coord_offsets();
+            let default = values.default_baseline_index() as usize;
+            if default >= tags.len()
+                || offsets.len() != tags.len()
+                || offsets.iter().any(|o| o.get().is_null())
+            {
+                continue;
+            }
+            let coords = values
+                .base_coords()
+                .iter()
+                .map(|c| c.map(|c| c.coordinate()))
+                .collect::<Result<Vec<i16>, _>>()?;
+            let name = tag(record.base_script_tag());
+            scripts.push((name.clone(), tags[default].clone(), coords));
+            let mut add =
+                |language: String, mm: Option<Result<MinMax, ReadError>>| -> Result<(), Error> {
+                    let Some(mm) = mm else { return Ok(()) };
+                    let mm = mm?;
+                    if let (Some(min), Some(max)) = (mm.min_coord(), mm.max_coord()) {
+                        minmax.push((name.clone(), language, min?.coordinate(), max?.coordinate()));
+                    }
+                    Ok(())
+                };
+            add("dflt".into(), script.default_min_max())?;
+            for lang in script.base_lang_sys_records() {
+                let mm =
+                    (!lang.min_max_offset().is_null()).then(|| lang.min_max(script.offset_data()));
+                add(tag(lang.base_lang_sys_tag()), mm)?;
+            }
+        }
+        if !tags.is_empty() && !scripts.is_empty() {
+            out.push(BaseAxis {
+                vertical,
+                tags,
+                scripts,
+                minmax,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The parts of GDEF that the unparser reads. Each is `Err` when reading it

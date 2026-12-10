@@ -21,8 +21,10 @@ use tables::GdefInfo;
 use unparse::Unparser;
 
 /// Decompile the font's GSUB and GPOS tables into feature code as
-/// `fontFeatures.ttLib.unparse(font).asFea()` does, but in a stable order and
-/// without its crash on a one-glyph class 0 (simoncozens/fontFeatures#75).
+/// `fontFeatures.ttLib.unparse(font, do_gdef=True).asFea()` does, but in a
+/// stable order and without its crash on a one-glyph class 0
+/// (simoncozens/fontFeatures#75). extractor doesn't pass `do_gdef`, so its
+/// GDEF block has empty glyph classes.
 pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Error> {
     let has_gsub = font.table_data(Tag::new(b"GSUB")).is_some();
     let has_gpos = font.table_data(Tag::new(b"GPOS")).is_some();
@@ -39,6 +41,19 @@ pub fn extract_features(font: &FontRef, names: &GlyphOrder) -> Result<String, Er
     if has_gpos {
         let gpos = font.gpos()?;
         Unparser::new(&mut ff, &gdef, "GPOS", debg.as_ref()).unparse_gpos(&gpos)?;
+    }
+    // GDEFUnparser
+    ff.glyphclasses = tables::glyph_categories(font, &mut ff.syms)?;
+    ff.lig_carets = tables::lig_carets(font, &mut ff.syms)?;
+    ff.feature_params = tables::feature_params(font)?;
+    ff.base_axes = tables::base_axes(font)?;
+    if let Ok(os2) = font.os2()
+        && let (Some(lower), Some(upper)) = (
+            os2.us_lower_optical_point_size(),
+            os2.us_upper_optical_point_size(),
+        )
+    {
+        ff.optical_size = Some((lower, upper));
     }
     fea::as_fea(&mut ff)
 }

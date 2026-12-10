@@ -45,19 +45,26 @@ See the API documentation (`cargo doc --open`) for the rest.
 
 ## What is extracted
 
-Everything `extractufo` writes for a TrueType font:
+Everything `extractufo` writes for a TrueType font, plus data it leaves out
+or gets wrong (see [Differences from extractufo](#differences-from-extractufo)):
 
 - glyphs: outlines (including fontTools' x shift when a glyph's stored `xMin`
   disagrees with its `hmtx` left side bearing), components with their
-  `public.objectLibs` flags and `public.truetype.overlap`, unicodes (in
-  CPython's set order, as extractor lists them), vertical metrics, GPOS mark
-  anchors, and per-glyph TrueType instructions with fontTools' outline hash;
+  `public.objectLibs` flags, `public.truetype.overlap`, unicodes (in
+  CPython's set order, as extractor lists them), vertical metrics, GPOS
+  anchors (mark-to-base, mark-to-mark, mark-to-ligature and cursive), GDEF
+  ligature carets as `caret_` anchors, and per-glyph TrueType instructions
+  with fontTools' outline hash;
 - `fontinfo.plist` (head, name, OS/2, hhea, vhea, post, gasp), with ufoLib's
   validators applied the way extractor's `RelaxedInfo` does;
-- `lib.plist`: glyph order, Unicode variation sequences, the font-wide
-  TrueType programs (`fpgm`, `prep`, `cvt `, `maxp` limits);
+- `lib.plist`: glyph order, Unicode variation sequences, GDEF glyph
+  categories, the `meta` table, the font-wide TrueType programs (`fpgm`,
+  `prep`, `cvt `, `maxp` limits);
 - `kerning.plist` and `groups.plist` from GPOS pair positioning (or `kern`);
-- `features.fea`, a port of fontFeatures' `unparse(font).asFea()`.
+- `features.fea`, a port of fontFeatures' `unparse(font, do_gdef=True).asFea()`,
+  with what fontFeatures leaves out: mark-to-ligature lookups, feature
+  parameters, ligature carets, the BASE table and the OS/2 optical size
+  range.
 
 ## Differences from extractufo
 
@@ -66,6 +73,16 @@ Everything `extractufo` writes for a TrueType font:
   ([robotools/extractor#80](https://github.com/robotools/extractor/issues/80)).
 - A name record that can't be decoded is skipped; extractufo 0.8.1 fails
   ([robotools/extractor#78](https://github.com/robotools/extractor/issues/78)).
+  So is one whose string isn't valid in XML, such as one with a control
+  character, which extractufo fails to write.
+- Of the name records with the same name, platform, encoding and language
+  IDs, the last one is kept, as the UFO 3 spec has it; extractufo fails.
+- An OS/2 weight class outside 1–1000 is left out; ufoLib2 rejects it, so
+  extractufo fails.
+- A font without an OS/2 table, as some Apple fonts are, is extracted
+  without the OS/2 values; extractufo fails.
+- A GPOS table with a null ScriptList or FeatureList has no kerning or
+  anchors (and a `kern` table is used); extractufo fails.
 - `features.fea` is the same for every run. fontFeatures iterates Python
   sets of glyph names, so extractufo's order of `pos cursive` rules, and of
   the glyphs of class 0 in contextual format 2 rules, changes with
@@ -77,7 +94,7 @@ Everything `extractufo` writes for a TrueType font:
   ([simoncozens/fontFeatures#64](https://github.com/simoncozens/fontFeatures/issues/64)),
   `languagesystem DFLT dflt` comes first, lookups are defined before the
   contextual lookups that use them, features don't reference lookups without
-  rules (such as mark-to-ligature, which isn't unparsed), mark-to-base
+  rules (such as empty single substitutions), mark-to-base
   lookups use `pos base` even for a base glyph that GDEF calls a mark,
   contextual rules are `sub` or `pos` by the table they come from (also
   `ignore pos` in GPOS, where fontFeatures always writes `ignore sub`), a
@@ -86,7 +103,85 @@ Everything `extractufo` writes for a TrueType font:
   lookups are named `ExtensionGSUB…` and `ExtensionGPOS…`, as contextual
   ones are, since the two tables' names could clash. Of 582 tested fonts with
   features, 579 then compile; feaLib can't express the other three (glyph
-  names with `;`, or a mark in two mark classes of one lookup).
+  names with `;`, or a mark in two mark classes of one lookup). Such glyph
+  names are left out of `GlyphClassDef`, where every classified glyph is
+  listed.
+- Some values follow the
+  [UFO 3 spec](https://unifiedfontobject.org/versions/ufo3/) where
+  extractufo leaves them out or gets them wrong:
+  - `openTypeOS2Selection` keeps `fsSelection` bits 7–9 (USE_TYPO_METRICS,
+    WWS, OBLIQUE); extractufo keeps only bits 1–4.
+  - `openTypeNameSampleText` is name ID 19; extractufo reads ID 20, the
+    PostScript CID findfont name.
+  - `openTypeOS2FamilyClass` is extracted from `sFamilyClass`.
+  - `public.truetype.instructions` has `maxSizeOfInstructions` with the
+    other `maxp` limits.
+  - GDEF glyph classes are kept: in `public.openTypeCategories`, and in
+    `features.fea`'s `GlyphClassDef`, which extractufo writes with empty
+    classes (it doesn't ask fontFeatures to read GDEF). Compiled from
+    extractufo's UFO, a font has no mark glyphs, so lookups that ignore
+    marks don't.
+  - The `meta` table is kept in `public.openTypeMeta`: `dlng` and `slng`
+    as arrays of ScriptLangTags, other tags as data.
+  - `public.truetype.overlap` is true for a simple glyph with
+    `OVERLAP_SIMPLE`, which extractufo doesn't read, and for a composite
+    glyph with `OVERLAP_COMPOUND` on any component, where extractufo takes
+    the last component's flag.
+  - `kerning.plist` has a zero value only for an exception: a pair that
+    without it would get another value, from a pair with a group.
+    extractufo keeps every zero that a format 1 pair positioning subtable
+    or a `kern` table has.
+  - GDEF ligature carets are `caret_1`, `caret_2`, … anchors, whose `x` is
+    the caret's position and whose `y` is 0. A caret at a contour point
+    (CaretValue format 2) takes the point's `x`, and is left out when the
+    glyph has no such point, as a composite glyph has none of its own.
+  - A whole number is written as an integer, as the spec asks, where
+    fontTools has a float: `italicAngle` (extractufo writes `0.0`), a
+    component's scale (`-1.0`), and a `public.verticalOrigin` that comes
+    from float arithmetic. The outline hashes of
+    `public.truetype.instructions` are still made from fontTools' numbers,
+    as ufo2ft checks them.
+- Some data is kept, or kept right, where extractufo drops or misreads it:
+  - `kerning.plist` takes only horizontal `kern` subtables (not vertical,
+    cross-stream, minimum or variation ones), and adds up a pair's values
+    across subtables unless one has the override bit, as OpenType does;
+    extractufo merges every subtable, a later value replacing an earlier
+    one. Class-based subtables (format 2, and Apple's format 3) are read as
+    glyph pairs; extractufo fails on them. Other formats, such as Apple's
+    contextual format 1, which kerning.plist can't hold, are skipped with
+    a warning.
+  - GDEF ligature carets are written to `features.fea`'s GDEF block, as
+    `LigatureCaretByPos` (CaretValue formats 1 and 3; FEA has no device
+    tables there) or `LigatureCaretByIndex` (format 2); a ligature whose
+    carets mix the two is left out.
+  - Feature parameters, which fontFeatures leaves out, are written to
+    `features.fea`: `featureNames` for `ss01`–`ss20`, `cvParameters` for
+    `cv01`–`cv99`, and `parameters` and `sizemenuname` for `size`, which
+    gets a feature block of its own when it has no lookups. Names are the
+    Windows Unicode and Mac Roman records, which feaLib reads.
+  - The BASE table, which fontFeatures leaves out, is written to a
+    `table BASE` block: baseline tags, the scripts with a coordinate for
+    each, and their MinMax records. FEA can't write a script without
+    baseline values, a MinMax without both coordinates, feature MinMax
+    records, or BaseCoord formats 2 and 3 beyond the coordinate.
+  - Mark-to-ligature lookups, which fontFeatures doesn't unparse, are
+    written as `pos ligature` rules, one per ligature, with mark classes
+    named after the lookup (`MarkToLigature12_0`, …).
+  - Mark-to-ligature lookups of the `mark` and `mkmk` features give glyph
+    anchors too, as mark-to-base and mark-to-mark ones do in extractufo:
+    `Anchor-N_1`, `Anchor-N_2`, … on a ligature's components (the names
+    ufo2ft reads) and `_Anchor-N` on the marks, numbered after the other
+    anchors.
+  - Cursive lookups of the `curs` feature give `entry` and `exit` anchors,
+    as ufo2ft reads them: numbered when there are several lookups
+    (`entry.1`, `entry.2`, …), and with the direction of the lookup's
+    RightToLeft flag (`entry.RTL`, `exit.1.LTR`, …), which ufo2ft would
+    otherwise guess from the glyphs' scripts.
+  - OS/2 version 5's optical size range, which `fontinfo.plist` has no
+    field for, is written to a `table OS/2` block, in twips as the FEA spec
+    has it. feaLib reads `LowerOpSize` and `UpperOpSize` as points, so a
+    font it builds gets 20 times the size
+    ([fonttools/fonttools#4446](https://github.com/fonttools/fonttools/issues/4446)).
 
 ## Not supported
 
@@ -94,8 +189,10 @@ CFF-flavored (`.otf`) fonts stop with an error.
 
 Where extractufo itself fails, ttf2ufo fails too rather than writing a UFO:
 for example point-matched components, a non-ASCII OS/2 vendor ID, cmap
-formats 8 and 10 on a Unicode platform, strings that are not valid in XML,
-cyclic components, and unnamed lookups in a feaLib `Debg` table.
+formats 8 and 10 on a Unicode platform, strings other than name records
+that are not valid in XML (such as glyph names), cyclic components,
+unnamed lookups in a feaLib `Debg` table, and layout tables that fontTools
+can't read.
 
 ## Tests
 

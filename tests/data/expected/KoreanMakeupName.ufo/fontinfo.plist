@@ -11,7 +11,7 @@
     <key>familyName</key>
     <string>Test</string>
     <key>italicAngle</key>
-    <real>0.0</real>
+    <integer>0</integer>
     <key>openTypeHeadCreated</key>
     <string>1970/01/01 00:00:00</string>
     <key>openTypeHeadFlags</key>
@@ -110,6 +110,11 @@
     </array>
     <key>openTypeOS2CodePageRanges</key>
     <array/>
+    <key>openTypeOS2FamilyClass</key>
+    <array>
+      <integer>0</integer>
+      <integer>0</integer>
+    </array>
     <key>openTypeOS2Panose</key>
     <array>
       <integer>0</integer>

@@ -66,6 +66,13 @@ fn euc_kr_makeup(s: &[u8]) -> Option<char> {
     char::from_u32(0xAC00 + cho as u32 * 588 + jung as u32 * 28 + jong as u32)
 }
 
+/// The byte a single-byte codec in the tables encodes `c` as, the inverse of
+/// its decoding table.
+pub fn encode_single(codec: &str, c: char) -> Option<u8> {
+    let table = single(codec)?;
+    (0..=255u8).find(|&b| table[b as usize] as u32 == c as u32 && table[b as usize] != 0xFFFF)
+}
+
 /// `bytes.decode(codec)` with strict errors, for the codecs in the tables.
 /// Returns `None` for any other codec.
 pub fn decode(codec: &str, bytes: &[u8]) -> Option<Result<String, Error>> {

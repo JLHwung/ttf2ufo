@@ -59,15 +59,17 @@ pub struct Component {
     pub identifier: Option<String>,
 }
 
-/// A named anchor point, taken from GPOS mark attachment.
+/// A named anchor point, taken from GPOS attachment or a GDEF ligature
+/// caret.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     /// Horizontal position.
     pub x: i64,
-    /// Vertical position.
+    /// Vertical position; 0 for a ligature caret, which has none.
     pub y: i64,
-    /// Anchor name: `Anchor-N` on base glyphs and `_Anchor-N` on marks, where
-    /// N numbers the anchor groups, as extractor names them.
+    /// Anchor name. For mark attachment, `Anchor-N` on base glyphs and
+    /// `_Anchor-N` on marks, where N numbers the anchor groups, as extractor
+    /// names them; `caret_N` for a ligature's Nth caret.
     pub name: String,
 }
 
@@ -169,9 +171,12 @@ impl Glyph {
                     s.text(" ");
                     s.text(NAMES[i]);
                     s.text("=\"");
-                    match c.transform[i] {
-                        Num::Int(value) => s.text(num.format(value)),
-                        value => s.text(&value.repr()),
+                    // A whole number as an integer, as the UFO 3 spec asks:
+                    // fontTools has floats for a scale (-1.0). The outline
+                    // hashes are made from fontTools' numbers all the same.
+                    match c.transform[i].as_int() {
+                        Some(value) => s.text(num.format(value)),
+                        None => s.text(&c.transform[i].repr()),
                     }
                     s.text("\"");
                 }

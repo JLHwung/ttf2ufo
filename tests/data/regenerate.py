@@ -18,6 +18,7 @@ expected files were produced with. It writes:
   glyph file names and legacy name-record decoding;
 - src/agl.rs and src/codecs/: the Adobe Glyph List and Python's codec tables.
 """
+import copy
 import shutil
 import sys
 from pathlib import Path
@@ -316,7 +317,48 @@ def write_test_fonts():
     - Class0OneGlyph.ttf, PairClass0OneGlyph.ttf: a one-glyph class 0 in a
       chaining and a pair positioning rule (simoncozens/fontFeatures#75);
     - UndecodableName.ttf: a name record that doesn't decode
-      (robotools/extractor#78).
+      (robotools/extractor#78);
+    - FsSelectionBits.ttf: fsSelection bits 7-9, which extractor drops;
+    - SampleTextName.ttf: name IDs 19 (sample text) and 20, which extractor
+      takes for the sample text;
+    - FamilyClass.ttf: an OS/2 sFamilyClass, which extractor leaves out;
+    - GdefCategories.ttf: GDEF glyph classes 1-5, which extractor leaves
+      out (class 5 has no category);
+    - Meta.ttf: a 'meta' table, which extractor leaves out;
+    - OverlapFlags.ttf: OVERLAP_SIMPLE, which extractor doesn't read, and
+      OVERLAP_COMPOUND on the first of two components, where extractor
+      takes the last component's flag;
+    - KernCoverage.ttf: 'kern' subtables that add up, override, or aren't
+      horizontal, which extractor all merges, the last value winning;
+    - LigatureCarets.ttf: GDEF ligature carets in each CaretValue format,
+      mixed, missing, and on a glyph name FEA can't write, which extractor
+      makes no anchors of;
+    - FeatureParams.ttf: ssXX, cvXX and size feature parameters, with names
+      that need escaping, which fontFeatures leaves out;
+    - BaseTable.ttf: a BASE table, with records FEA can and can't write;
+    - MarkToLigature.ttf: mark-to-ligature attachment, which fontFeatures
+      doesn't unparse and extractor takes no anchors from;
+    - Cursive.ttf: two cursive lookups, which extractor takes no anchors
+      from;
+    - OpticalSize.ttf: an OS/2 version 5 optical size range;
+    - KernClasses.ttf, KernClassesApple.ttf: class-based 'kern' subtables
+      (OpenType format 2, Apple format 3) and a format 1 one, which extractor
+      fails on;
+    - WeightClass0.ttf: an OS/2 usWeightClass of 0, which extractor fails on;
+    - NoOS2.ttf: no OS/2 table, which extractor fails on;
+    - NullFeatureList.ttf: a GPOS with a null FeatureList and LookupList and
+      a GSUB with a null ScriptList, which extractor fails on, and a 'kern'
+      table;
+    - ControlCharacterName.ttf: a name record with a control character,
+      which extractor then fails to write;
+    - DuplicateNames.ttf: two name records with the same IDs, which
+      extractor fails on;
+    - ZeroKerning.ttf, ZeroKernTable.ttf: zero kerning values in GPOS, one
+      of them an exception to a class pair, and in a 'kern' table, which
+      extractor all keeps;
+    - WholeNumbers.ttf: an italic angle, component scales and vertical
+      origins that are whole numbers, which extractor writes as floats, and
+      some that aren't.
     """
     from fontTools.ttLib.tables import otTables as ot
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
@@ -408,6 +450,388 @@ def write_test_fonts():
     rec.string = b"\xc7\xe1"
     font["name"].names.append(rec)
     font.save(deviations / "UndecodableName.ttf")
+
+    font = _small_font([".notdef"], {})
+    # bit 1 (UNDERSCORE) and 7-9 (USE_TYPO_METRICS, WWS, OBLIQUE) on top of
+    # bit 6 (REGULAR)
+    font["OS/2"].version = 4
+    font["OS/2"].fsSelection = 1 << 6 | 1 << 1 | 1 << 7 | 1 << 8 | 1 << 9
+    font.save(deviations / "FsSelectionBits.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["name"].setName("Sample text", 19, 3, 1, 0x409)
+    font["name"].setName("CIDFindfontName", 20, 3, 1, 0x409)
+    font.save(deviations / "SampleTextName.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].sFamilyClass = 8 << 8 | 1  # sans serif, IBM neo-grotesque gothic
+    font.save(deviations / "FamilyClass.ttf")
+
+    names = [".notdef", "a", "f_i", "acutecomb", "a.part", "x", "semi;colon"]
+    font = _small_font(names, {0x61: "a", 0x301: "acutecomb"}, """
+        table GDEF {
+            GlyphClassDef [a], [f_i], [acutecomb], [a.part];
+        } GDEF;
+        """)
+    # "x" has no category, and FEA can't write "semi;colon"
+    font["GDEF"].table.GlyphClassDef.classDefs.update({"x": 5, "semi;colon": 1})
+    font.save(deviations / "GdefCategories.ttf")
+
+    from fontTools.ttLib import newTable
+
+    font = _small_font([".notdef"], {})
+    font["meta"] = newTable("meta")
+    font["meta"].data = {
+        "dlng": "Latn, Cyrl ,Hans",
+        "slng": "Latn,,Grek",
+        "appl": bytes(range(100)),
+        "bild": b"",
+        "priv": b"private",
+    }
+    font.save(deviations / "Meta.ttf")
+
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables._g_l_y_f import OVERLAP_COMPOUND, flagOverlapSimple
+
+    names = [".notdef", "square", "plain", "both"]
+    font = _small_font(names, {})
+    glyf = font["glyf"]
+    for name in ["square", "plain"]:
+        pen = TTGlyphPen(None)
+        pen.moveTo((0, 0))
+        pen.lineTo((0, 100))
+        pen.lineTo((100, 100))
+        pen.lineTo((100, 0))
+        pen.closePath()
+        glyf[name] = pen.glyph()
+    glyf["square"].flags[0] |= flagOverlapSimple
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("square", (1, 0, 0, 1, 0, 0))
+    pen.addComponent("plain", (1, 0, 0, 1, 50, 50))
+    glyf["both"] = pen.glyph()
+    glyf["both"].components[0].flags |= OVERLAP_COMPOUND
+    font.save(deviations / "OverlapFlags.ttf")
+
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+
+    names = [".notdef", "A", "B", "C"]
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    font["kern"].kernTables = []
+    for coverage, pairs in [
+        (0x01, {("A", "B"): -50}),  # horizontal
+        (0x01, {("A", "B"): -10, ("A", "C"): -20}),  # added
+        (0x05, {("B", "C"): 30}),  # cross-stream
+        (0x03, {("B", "C"): 40}),  # minimum
+        (0x00, {("B", "A"): 99}),  # vertical
+        (0x09, {("A", "C"): -5}),  # overrides
+    ]:
+        st = KernTable_format_0()
+        st.coverage, st.kernTable = coverage, pairs
+        font["kern"].kernTables.append(st)
+    font.save(deviations / "KernCoverage.ttf")
+
+    names = [".notdef", "f_i", "f_f_i", "c_t", "mixed", "empty", "semi;lig"]
+    font = _small_font(names, {})
+    carets = {
+        "f_i": [(1, 300)],
+        "f_f_i": [(1, 250), (3, 500)],
+        "c_t": [(2, 3)],
+        "mixed": [(1, 100), (2, 4)],  # FEA can't mix them
+        "empty": [],
+        "semi;lig": [(1, 100)],
+    }
+    # c_t's caret is at its point 3. The outline starts at x = 50 and the
+    # left side bearing stays 0, so fontTools draws it 50 units to the left.
+    pen = TTGlyphPen(None)
+    pen.moveTo((50, 0))
+    pen.lineTo((50, 100))
+    pen.lineTo((150, 100))
+    pen.lineTo((150, 0))
+    pen.closePath()
+    font["glyf"]["c_t"] = pen.glyph()
+    lcl = ot.LigCaretList()
+    lcl.Coverage = ot.Coverage()
+    lcl.Coverage.glyphs = list(carets)
+    lcl.LigGlyph = []
+    for values in carets.values():
+        lig = ot.LigGlyph()
+        lig.CaretValue = []
+        for fmt, value in values:
+            cv = ot.CaretValue()
+            cv.Format = fmt
+            if fmt == 2:
+                cv.CaretValuePoint = value
+            else:
+                cv.Coordinate = value
+            if fmt == 3:
+                cv.DeviceTable = ot.Device()
+                cv.DeviceTable.StartSize = cv.DeviceTable.EndSize = 12
+                cv.DeviceTable.DeltaFormat = 1
+                cv.DeviceTable.DeltaValue = [1]
+            lig.CaretValue.append(cv)
+        lcl.LigGlyph.append(lig)
+    font["GDEF"] = newTable("GDEF")
+    font["GDEF"].table = gdef = ot.GDEF()
+    gdef.Version = 0x00010000
+    gdef.GlyphClassDef = gdef.AttachList = gdef.MarkAttachClassDef = None
+    gdef.LigCaretList = lcl
+    font.save(deviations / "LigatureCarets.ttf")
+
+    names = [".notdef", "a", "a.alt", "a.alt2"]
+    font = _small_font(names, {0x61: "a"}, r'''
+        languagesystem DFLT dflt;
+        feature ss01 {
+            featureNames {
+                name "Alternate \0022a\0022 \005c caf\00e9";
+                name 1 "caf\8e";
+                name 3 1 0x411 "\4ee3\66ff";
+            };
+            sub a by a.alt;
+        } ss01;
+        feature ss02 {
+            sub a by a.alt2;
+        } ss02;
+        feature cv01 {
+            cvParameters {
+                FeatUILabelNameID { name "Alternates of a"; };
+                FeatUITooltipTextNameID { name "Tooltip"; };
+                SampleTextNameID { name "a"; };
+                ParamUILabelNameID { name "First"; };
+                ParamUILabelNameID { name "Second"; };
+                Character 0x61;
+                Character 0x1F600;
+            };
+            sub a by a.alt;
+        } cv01;
+        feature size {
+            parameters 10.0 3 80 139;
+            sizemenuname "Text";
+            sizemenuname 1 "Text Mac";
+        } size;
+        ''')
+    # ss02 gets parameters with UINameID 0, which say nothing
+    for record in font["GSUB"].table.FeatureList.FeatureRecord:
+        if record.FeatureTag == "ss02":
+            record.Feature.FeatureParams = ot.FeatureParamsStylisticSet()
+            record.Feature.FeatureParams.Version = 0
+            record.Feature.FeatureParams.UINameID = 0
+    font.save(deviations / "FeatureParams.ttf")
+
+    font = _small_font([".notdef"], {}, '''
+        table BASE {
+            HorizAxis.BaseTagList ideo romn;
+            HorizAxis.BaseScriptList latn romn -120 0, hani ideo -120 0;
+            HorizAxis.MinMax latn dflt -300, 900;
+            HorizAxis.MinMax latn TRK -310, 910;
+            VertAxis.BaseTagList ideo romn;
+            VertAxis.BaseScriptList hani ideo 0 120;
+        } BASE;
+        ''')
+    axis = font["BASE"].table.HorizAxis
+    # a script with a MinMax but no BaseValues, and a MinMax without a
+    # maximum: FEA can write neither
+    record = ot.BaseScriptRecord()
+    record.BaseScriptTag = "cyrl"
+    record.BaseScript = ot.BaseScript()
+    record.BaseScript.BaseValues = None
+    record.BaseScript.DefaultMinMax = copy.deepcopy(
+        axis.BaseScriptList.BaseScriptRecord[1].BaseScript.DefaultMinMax
+    )
+    record.BaseScript.BaseLangSysRecord = []
+    axis.BaseScriptList.BaseScriptRecord.insert(0, record)
+    latn = axis.BaseScriptList.BaseScriptRecord[2]
+    assert latn.BaseScriptTag == "latn"
+    deu = ot.BaseLangSysRecord()
+    deu.BaseLangSysTag = "DEU "
+    deu.MinMax = copy.deepcopy(latn.BaseScript.DefaultMinMax)
+    deu.MinMax.MaxCoord = None
+    latn.BaseScript.BaseLangSysRecord.insert(0, deu)
+    font.save(deviations / "BaseTable.ttf")
+
+    names = [".notdef", "f_i", "f_f_i", "acutecomb", "gravecomb", "dotbelowcomb"]
+    font = _small_font(names, {0x301: "acutecomb", 0x300: "gravecomb", 0x323: "dotbelowcomb"}, '''
+        markClass [acutecomb gravecomb] <anchor 0 500> @TOP;
+        markClass dotbelowcomb <anchor 0 -50> @BOTTOM;
+        feature mark {
+            pos ligature f_i <anchor 150 700> mark @TOP <anchor 150 -100> mark @BOTTOM
+                ligComponent <anchor 400 700> mark @TOP;
+            pos ligature f_f_i <anchor 100 700> mark @TOP
+                ligComponent <anchor NULL>
+                ligComponent <anchor 500 700> mark @TOP <anchor 500 -100> mark @BOTTOM;
+        } mark;
+        ''')
+    font.save(deviations / "MarkToLigature.ttf")
+
+    names = [".notdef", "a", "b", "c"]
+    font = _small_font(names, {}, '''
+        feature curs {
+            lookup RTL {
+                lookupflag RightToLeft IgnoreMarks;
+                pos cursive a <anchor 0 0> <anchor 500 100>;
+                pos cursive b <anchor NULL> <anchor 400 50>;
+            } RTL;
+            lookup LTR {
+                lookupflag 0;
+                pos cursive c <anchor 10 20> <anchor NULL>;
+                pos cursive a <anchor 5 5> <anchor 495 105>;
+            } LTR;
+        } curs;
+        ''')
+    font.save(deviations / "Cursive.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].version = 5
+    # fontTools has these in points; the font has 120 and 240 twips
+    font["OS/2"].usLowerOpticalPointSize = 6
+    font["OS/2"].usUpperOpticalPointSize = 12
+    font.save(deviations / "OpticalSize.ttf")
+
+    import struct
+
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_unkown
+
+    def raw_subtable(fmt, header, body):
+        st = KernTable_format_unkown(fmt)
+        st.data = header(len(body)) + body
+        return st
+
+    names = [".notdef", "A", "B", "C", "D"]
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    pairs = KernTable_format_0()
+    pairs.coverage, pairs.kernTable = 0x01, {("A", "C"): -5}
+    # format 2: left classes A, B and C (C's offset is before the array, so
+    # it has none), right classes C and D; 2 x 2 values
+    left = struct.pack(">HH3H", 1, 3, 32, 36, 0)
+    right = struct.pack(">HH2H", 3, 2, 0, 2)
+    array = struct.pack(">4h", -10, 0, -20, -30)
+    body = struct.pack(">4H", 4, 14, 24, 32) + left + right + array
+    ot_header = lambda n: struct.pack(">HHBB", 0, n + 6, 2, 0x01)
+    font["kern"].kernTables = [
+        pairs,
+        raw_subtable(2, ot_header, body),
+        raw_subtable(1, lambda n: struct.pack(">HHBB", 0, n + 6, 1, 0x01), b"\0" * 4),
+    ]
+    font.save(deviations / "KernClasses.ttf")
+
+    font = _small_font(names, {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 1.0
+    # format 3: classes 1 (A, B) on the left, 1 (C, D) on the right
+    body = struct.pack(">HBBBB", 5, 3, 2, 2, 0) + struct.pack(">3h", 0, -15, 25)
+    body += bytes([0, 1, 1, 0, 0]) + bytes([0, 0, 0, 1, 1]) + bytes([0, 0, 1, 2])
+    apple_header = lambda fmt: lambda n: struct.pack(">LBBH", n + 8, 0, fmt, 0)
+    font["kern"].kernTables = [
+        raw_subtable(3, apple_header(3), body),
+        raw_subtable(1, apple_header(1), b"\0" * 4),
+    ]
+    font.save(deviations / "KernClassesApple.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["OS/2"].usWeightClass = 0
+    font.save(deviations / "WeightClass0.ttf")
+
+    font = _small_font([".notdef"], {})
+    del font["OS/2"]
+    font.save(deviations / "NoOS2.ttf")
+
+    names = [".notdef", "A", "B"]
+    font = _small_font(names, {}, '''
+        feature kern { pos A B -10; } kern;
+        feature liga { sub A B by A; } liga;
+        ''')
+    gpos = font["GPOS"].table
+    gpos.FeatureList = gpos.LookupList = None
+    for record in gpos.ScriptList.ScriptRecord:
+        record.Script.DefaultLangSys.FeatureIndex = []
+    font["GSUB"].table.ScriptList = None
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    pairs = KernTable_format_0()
+    pairs.coverage, pairs.kernTable = 0x01, {("A", "B"): -20}
+    font["kern"].kernTables = [pairs]
+    font.save(deviations / "NullFeatureList.ttf")
+
+    font = _small_font([".notdef"], {})
+    font["name"].setName("\x01", 3, 1, 0, 0)  # comes before the Windows one
+    font["name"].setName("Unique", 3, 3, 1, 0x409)
+    font.save(deviations / "ControlCharacterName.ttf")
+
+    font = _small_font([".notdef"], {})
+    for string in ["A first", "B last"]:  # the order the table is written in
+        rec = NameRecord()
+        rec.nameID, rec.platformID, rec.platEncID, rec.langID = 9, 3, 1, 0x409
+        rec.string = string
+        font["name"].names.append(rec)
+    font.save(deviations / "DuplicateNames.ttf")
+    from fontTools.ttLib import TTFont
+
+    saved = TTFont(deviations / "DuplicateNames.ttf")["name"].names
+    designers = [r.toUnicode() for r in saved if r.nameID == 9]
+    assert designers == ["A first", "B last"], designers
+
+    # A C is an exception to the class pair, A X and X A to nothing
+    names = [".notdef", "A", "B", "C", "D", "X"]
+    font = _small_font(names, {}, """
+        @L = [A B];
+        @R = [C D];
+        feature kern {
+            pos A C 0;
+            pos A X 0;
+            pos X A 0;
+            pos B X -10;
+            pos @L @R -50;
+        } kern;
+        """)
+    formats = [st.Format for st in font["GPOS"].table.LookupList.Lookup[0].SubTable]
+    assert formats == [1, 2], formats
+    font.save(deviations / "ZeroKerning.ttf")
+
+    font = _small_font([".notdef", "A", "B", "C"], {})
+    font["kern"] = newTable("kern")
+    font["kern"].version = 0
+    font["kern"].kernTables = []
+    # A B adds up to zero
+    for pairs in [{("A", "B"): -50, ("B", "A"): 0, ("A", "C"): -5}, {("A", "B"): 50}]:
+        st = KernTable_format_0()
+        st.coverage, st.kernTable = 0x01, pairs
+        font["kern"].kernTables.append(st)
+    font.save(deviations / "ZeroKernTable.ttf")
+
+    from fontTools.fontBuilder import FontBuilder
+
+    names = [".notdef", "tall", "arch", "half", "flipped"]
+    font = _small_font(names, {})
+    font["post"].italicAngle = -12.0
+    glyf = font["glyf"]
+    pen = TTGlyphPen(None)
+    pen.moveTo((0, 0))
+    pen.lineTo((0, 101))
+    pen.lineTo((100, 101))
+    pen.lineTo((100, 0))
+    pen.closePath()
+    glyf["tall"] = pen.glyph()
+    # only off-curve points: the highest point fontTools draws is the one
+    # between the last and the first, at y = 100.0
+    pen = TTGlyphPen(None)
+    pen.qCurveTo((0, 100), (50, 0), (100, 100), None)
+    pen.closePath()
+    glyf["arch"] = pen.glyph()
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("tall", (0.5, 0, 0, 0.5, 0, 0))
+    glyf["half"] = pen.glyph()
+    pen = TTGlyphPen(glyf)
+    pen.addComponent("tall", (-1, 0, 0, 1, 500, 0))
+    glyf["flipped"] = pen.glyph()
+    # without a VORG table, the vertical origin is the top side bearing
+    # added to the highest point
+    fb = FontBuilder(font=font)
+    fb.setupVerticalMetrics({n: (1000, 20) for n in names})
+    fb.setupVerticalHeader()
+    font.save(deviations / "WholeNumbers.ttf")
 
 
 def main():

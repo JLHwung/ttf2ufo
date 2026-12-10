@@ -8,6 +8,7 @@ use read_fonts::{FontRef, TableProvider};
 
 use crate::Error;
 use crate::plist::{Dict, Value};
+use crate::pyfmt::Num;
 
 /// Mac Roman 0x80..=0xFF, from Python's mac_roman codec.
 const MAC_ROMAN_HIGH: [u16; 128] = [
@@ -28,6 +29,82 @@ fn is_ascii_text(c: u32) -> bool {
     (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0A | 0x0D)
 }
 
+/// The codec fontTools' `getEncoding` picks for Mac Roman (1, 0) records,
+/// by language.
+fn mac_codec(language: u16) -> &'static str {
+    match language {
+        15 => "mac_iceland",
+        17 => "mac_turkish",
+        18 => "mac_croatian",
+        24..=28 | 36 | 38..=40 => "mac_latin2",
+        37 => "mac_romanian",
+        _ => "mac_roman",
+    }
+}
+
+/// `s.encode(mac_codec(language))`, or `None` if a character has no byte.
+fn encode_mac(language: u16, s: &str) -> Option<Vec<u8>> {
+    let codec = mac_codec(language);
+    s.chars()
+        .map(|c| {
+            if codec == "mac_roman" {
+                if c.is_ascii() {
+                    return Some(c as u8);
+                }
+                let i = MAC_ROMAN_HIGH.iter().position(|&u| u as u32 == c as u32)?;
+                Some(0x80 + i as u8)
+            } else {
+                crate::codecs::encode_single(codec, c)
+            }
+        })
+        .collect()
+}
+
+/// The records of name `name_id` as feaLib's `NameRecord.asFea` writes them:
+/// (platform, encoding, language, escaped string), in name table order.
+/// Only Windows Unicode (3, 0, 1 or 10) and Mac Roman-family (1, 0) records
+/// are kept, which feaLib can read back; records that don't decode are left
+/// out. The string is decoded as fontTools does and encoded again: printable
+/// ASCII other than `"` and `\` as is, other UTF-16 code units as `\XXXX`
+/// and other Mac bytes as `\XX` (lowercase hex).
+pub(crate) fn fea_names(
+    font: &FontRef,
+    name_id: u16,
+) -> Result<Vec<(u16, u16, u16, String)>, Error> {
+    let name = font.name()?;
+    let data = name.string_data();
+    let mut out = Vec::new();
+    for r in name.name_record() {
+        let (pid, eid, lid) = (r.platform_id(), r.encoding_id(), r.language_id());
+        if r.name_id().to_u16() != name_id || !matches!((pid, eid), (3, 0 | 1 | 10) | (1, 0)) {
+            continue;
+        }
+        let start = r.string_offset().to_u32() as usize;
+        let raw = data
+            .as_bytes()
+            .get(start..start + r.length() as usize)
+            .ok_or("bad name record")?;
+        let Ok(s) = decode_name(pid, eid, lid, raw) else {
+            continue;
+        };
+        let escape = |unit: u32, width: usize| match char::from_u32(unit) {
+            Some(c) if (0x20..=0x7E).contains(&unit) && c != '"' && c != '\\' => c.to_string(),
+            _ => format!("\\{unit:0width$x}"),
+        };
+        let escaped: String = if pid == 3 {
+            s.encode_utf16().map(|u| escape(u as u32, 4)).collect()
+        } else {
+            encode_mac(lid, &s)
+                .ok_or_else(|| format!("name {name_id} can't be encoded with {}", mac_codec(lid)))?
+                .into_iter()
+                .map(|b| escape(b as u32, 2))
+                .collect()
+        };
+        out.push((pid, eid, lid, escaped));
+    }
+    Ok(out)
+}
+
 /// fontTools' NameRecord.toUnicode(), with the codec
 /// `fontTools.misc.encodingTools.getEncoding` picks (ascii by default).
 fn decode_name(platform: u16, encoding: u16, language: u16, bytes: &[u8]) -> Result<String, Error> {
@@ -37,14 +114,7 @@ fn decode_name(platform: u16, encoding: u16, language: u16, bytes: &[u8]) -> Res
         (2, 1) => "utf_16_be",
         (2, 0) => "ascii",
         (2, 2) => "latin1",
-        (1, 0) => match language {
-            15 => "mac_iceland",
-            17 => "mac_turkish",
-            18 => "mac_croatian",
-            24..=28 | 36 | 38..=40 => "mac_latin2",
-            37 => "mac_romanian",
-            _ => "mac_roman",
-        },
+        (1, 0) => mac_codec(language),
         (1, 1) => "x_mac_japanese_ttx",
         (1, 2) => "x_mac_trad_chinese_ttx",
         (1, 3) => "x_mac_korean_ttx",
@@ -174,6 +244,50 @@ fn version_string(x: f64) -> String {
     format!("{rounded:.3}")
 }
 
+/// `public.openTypeMeta` from a `meta` table as fontTools decompiles it:
+/// `dlng` and `slng` are UTF-8 lists of ScriptLangTags, separated by commas
+/// and optional whitespace, which become arrays of strings; other tags are
+/// data. Like Python slicing, a data map reaching past the table's end is
+/// cut short; a later map with the same tag replaces an earlier one.
+fn open_type_meta(d: &[u8]) -> Result<Dict, Error> {
+    let u32_at = |at: usize| -> Result<usize, Error> {
+        let bytes = d.get(at..at + 4).ok_or("table too short")?;
+        Ok(u32::from_be_bytes(bytes.try_into()?) as usize)
+    };
+    let version = u32_at(0)?;
+    if version != 1 {
+        return Err(format!("unsupported 'meta' version {version}").into());
+    }
+    let mut meta = Dict::new();
+    for i in 0..u32_at(12)? {
+        let at = 16 + 12 * i;
+        let tag = d.get(at..at + 4).ok_or("table too short")?;
+        if !tag.is_ascii() {
+            return Err("non-ASCII tag".into());
+        }
+        let tag: String = tag.iter().map(|&b| b as char).collect();
+        let (offset, length) = (u32_at(at + 4)?, u32_at(at + 8)?);
+        let start = offset.min(d.len());
+        let bytes = &d[start..(offset + length).clamp(start, d.len())];
+        let value = if tag == "dlng" || tag == "slng" {
+            let text = std::str::from_utf8(bytes).map_err(|_| format!("{tag} is not UTF-8"))?;
+            // Python's str.strip(): Unicode whitespace and U+001C-U+001F
+            let space = |c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c);
+            let tags: Vec<Value> = text
+                .split(',')
+                .map(|t| t.trim_matches(space))
+                .filter(|t| !t.is_empty())
+                .map(Value::from)
+                .collect();
+            Value::Array(tags)
+        } else {
+            Value::Data(bytes.to_vec())
+        };
+        meta.insert(tag, value);
+    }
+    Ok(meta)
+}
+
 /// (fontinfo.plist, lib keys) for the font.
 pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     let mut info = Dict::new();
@@ -221,7 +335,6 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     // name
     let name = font.name()?;
     let data = name.string_data();
-    let mut records: Vec<(u16, u16, u16, u16, String)> = Vec::new();
     // nameIDs dict: insertion order of first occurrence, value of the last
     let mut name_ids: indexmap::IndexMap<(u16, u16, u16, u16), String> = indexmap::IndexMap::new();
     for record in name.name_record() {
@@ -234,7 +347,11 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             .to_vec();
         // A record that doesn't decode is skipped, as on extractor's master
         // (robotools/extractor#78); 0.8.1 fails on it.
-        let s = match decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw) {
+        // A string that isn't valid in XML, such as one with a control
+        // character, would make the UFO unwritable, as extractor's is.
+        let decoded = decode_name(r.platform_id(), r.encoding_id(), r.language_id(), &raw)
+            .and_then(|s| crate::plist::check_xml_str(&s).map(|()| s));
+        let s = match decoded {
             Ok(s) => s,
             Err(e) => {
                 eprintln!(
@@ -253,8 +370,7 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             r.encoding_id(),
             r.language_id(),
         );
-        name_ids.insert(key, s.clone());
-        records.push((key.0, key.1, key.2, key.3, s));
+        name_ids.insert(key, s);
     }
     type Priority = (u16, Option<u16>, Option<u16>, Option<u16>);
     let skim = |priority: &[Priority]| -> Option<String> {
@@ -298,7 +414,8 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         ("openTypeNamePreferredFamilyName", vec![16]),
         ("openTypeNamePreferredSubfamilyName", vec![17]),
         ("openTypeNameCompatibleFullName", vec![18]),
-        ("openTypeNameSampleText", vec![20]),
+        // name ID 19; extractor reads 20, the PostScript CID findfont name
+        ("openTypeNameSampleText", vec![19]),
         ("openTypeNameWWSFamilyName", vec![21]),
         ("openTypeNameWWSSubfamilyName", vec![22]),
     ];
@@ -308,15 +425,15 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
             set(&mut info, attr, v);
         }
     }
+    // Of the records with the same IDs the last one counts, as the UFO 3
+    // spec has it. extractor sorts (nameID, platformID, encodingID,
+    // languageID, dict) tuples, and fails when two of them compare their
+    // dicts.
+    let mut records: Vec<(u16, u16, u16, u16, String)> = name_ids
+        .into_iter()
+        .map(|((nid, pid, eid, lid), s)| (nid, pid, eid, lid, s))
+        .collect();
     records.sort();
-    // Python sorts (nameID, platformID, encodingID, languageID, dict) tuples;
-    // two records with the same IDs compare their dicts: TypeError.
-    if records
-        .windows(2)
-        .any(|w| (w[0].0, w[0].1, w[0].2, w[0].3) == (w[1].0, w[1].1, w[1].2, w[1].3))
-    {
-        return Err("duplicate name records cannot be sorted".into());
-    }
     let name_records: Vec<Value> = records
         .into_iter()
         .map(|(nid, pid, eid, lid, s)| {
@@ -331,90 +448,108 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         .collect();
     set(&mut info, "openTypeNameRecords", Value::Array(name_records));
 
-    // OS/2
-    let Ok(os2) = font.os2() else {
-        return Err("fonts without an 'OS/2' table are not supported".into());
-    };
-    let width = os2.us_width_class() as i64;
-    if (1..=9).contains(&width) {
-        set(&mut info, "openTypeOS2WidthClass", width);
-    }
-    set(&mut info, "openTypeOS2WeightClass", os2.us_weight_class());
-    let selection: Vec<i64> = bits(os2.fs_selection().bits() as u64, 0)
-        .into_iter()
-        .filter(|b| (1..=4).contains(b))
-        .collect();
-    set(&mut info, "openTypeOS2Selection", int_list(&selection));
-    let vendor_bytes = os2.ach_vend_id().to_be_bytes();
-    if !vendor_bytes.is_ascii() {
-        return Err("non-ASCII OS/2 vendor IDs are not supported".into());
-    }
-    let vendor: String = vendor_bytes.iter().map(|&b| b as char).collect();
-    set(
-        &mut info,
-        "openTypeOS2VendorID",
-        vendor.trim_end_matches('\0').to_string(),
-    );
-    let p = os2.panose_10();
-    set(
-        &mut info,
-        "openTypeOS2Panose",
-        int_list(&p.iter().map(|v| *v as i64).collect::<Vec<_>>()),
-    );
-    let ranges = bits(os2.ul_unicode_range_1() as u64, 0)
-        .into_iter()
-        .chain(bits(os2.ul_unicode_range_2() as u64, 32))
-        .chain(bits(os2.ul_unicode_range_3() as u64, 64))
-        .chain(bits(os2.ul_unicode_range_4() as u64, 96))
-        .collect::<Vec<_>>();
-    set(&mut info, "openTypeOS2UnicodeRanges", int_list(&ranges));
-    if let (Some(c1), Some(c2)) = (os2.ul_code_page_range_1(), os2.ul_code_page_range_2()) {
-        let pages = bits(c1 as u64, 0)
+    // OS/2, which some Apple fonts don't have; extractor fails on them
+    if font.table_data(Tag::new(b"OS/2")).is_some() {
+        let os2 = font.os2()?;
+        let width = os2.us_width_class() as i64;
+        if (1..=9).contains(&width) {
+            set(&mut info, "openTypeOS2WidthClass", width);
+        }
+        // ufoLib accepts any weight class, but ufoLib2 only 1-1000, so extractor
+        // fails on others
+        let weight = os2.us_weight_class();
+        if (1..=1000).contains(&weight) {
+            set(&mut info, "openTypeOS2WeightClass", weight);
+        }
+        // Bits 0, 5 and 6 come from styleMapStyleName. extractor also drops 7-9
+        // (USE_TYPO_METRICS, WWS, OBLIQUE), which UFO 3 and ufoLib allow.
+        let selection: Vec<i64> = bits(os2.fs_selection().bits() as u64, 0)
             .into_iter()
-            .chain(bits(c2 as u64, 32))
+            .filter(|b| matches!(b, 1..=4 | 7..=9))
+            .collect();
+        set(&mut info, "openTypeOS2Selection", int_list(&selection));
+        let vendor_bytes = os2.ach_vend_id().to_be_bytes();
+        if !vendor_bytes.is_ascii() {
+            return Err("non-ASCII OS/2 vendor IDs are not supported".into());
+        }
+        let vendor: String = vendor_bytes.iter().map(|&b| b as char).collect();
+        set(
+            &mut info,
+            "openTypeOS2VendorID",
+            vendor.trim_end_matches('\0').to_string(),
+        );
+        let p = os2.panose_10();
+        set(
+            &mut info,
+            "openTypeOS2Panose",
+            int_list(&p.iter().map(|v| *v as i64).collect::<Vec<_>>()),
+        );
+        // class ID (high byte) and subclass ID (low byte), which ufoLib limits to
+        // 0-14 and 0-15; extractor leaves this out
+        let family_class = os2.s_family_class();
+        let (class_id, subclass_id) = ((family_class >> 8) as i64, (family_class & 0xFF) as i64);
+        if (0..=14).contains(&class_id) && (0..=15).contains(&subclass_id) {
+            set(
+                &mut info,
+                "openTypeOS2FamilyClass",
+                int_list(&[class_id, subclass_id]),
+            );
+        }
+        let ranges = bits(os2.ul_unicode_range_1() as u64, 0)
+            .into_iter()
+            .chain(bits(os2.ul_unicode_range_2() as u64, 32))
+            .chain(bits(os2.ul_unicode_range_3() as u64, 64))
+            .chain(bits(os2.ul_unicode_range_4() as u64, 96))
             .collect::<Vec<_>>();
-        set(&mut info, "openTypeOS2CodePageRanges", int_list(&pages));
-    }
-    if let Some(v) = os2.sx_height() {
-        set(&mut info, "xHeight", v);
-    }
-    if let Some(v) = os2.s_cap_height() {
-        set(&mut info, "capHeight", v);
-    }
-    for (key, v) in [
-        ("ascender", os2.s_typo_ascender()),
-        ("descender", os2.s_typo_descender()),
-        ("openTypeOS2TypoAscender", os2.s_typo_ascender()),
-        ("openTypeOS2TypoDescender", os2.s_typo_descender()),
-        ("openTypeOS2TypoLineGap", os2.s_typo_line_gap()),
-    ] {
-        set(&mut info, key, v);
-    }
-    set(&mut info, "openTypeOS2WinAscent", os2.us_win_ascent());
-    set(&mut info, "openTypeOS2WinDescent", os2.us_win_descent());
-    let fs_type = bits(os2.fs_type() as u64, 0);
-    if fs_type.iter().all(|b| matches!(b, 0 | 1 | 2 | 3 | 8 | 9)) {
-        set(&mut info, "openTypeOS2Type", int_list(&fs_type));
-    }
-    for (key, v) in [
-        ("openTypeOS2SubscriptXSize", os2.y_subscript_x_size()),
-        ("openTypeOS2SubscriptYSize", os2.y_subscript_y_size()),
-        ("openTypeOS2SubscriptXOffset", os2.y_subscript_x_offset()),
-        ("openTypeOS2SubscriptYOffset", os2.y_subscript_y_offset()),
-        ("openTypeOS2SuperscriptXSize", os2.y_superscript_x_size()),
-        ("openTypeOS2SuperscriptYSize", os2.y_superscript_y_size()),
-        (
-            "openTypeOS2SuperscriptXOffset",
-            os2.y_superscript_x_offset(),
-        ),
-        (
-            "openTypeOS2SuperscriptYOffset",
-            os2.y_superscript_y_offset(),
-        ),
-        ("openTypeOS2StrikeoutSize", os2.y_strikeout_size()),
-        ("openTypeOS2StrikeoutPosition", os2.y_strikeout_position()),
-    ] {
-        set(&mut info, key, v);
+        set(&mut info, "openTypeOS2UnicodeRanges", int_list(&ranges));
+        if let (Some(c1), Some(c2)) = (os2.ul_code_page_range_1(), os2.ul_code_page_range_2()) {
+            let pages = bits(c1 as u64, 0)
+                .into_iter()
+                .chain(bits(c2 as u64, 32))
+                .collect::<Vec<_>>();
+            set(&mut info, "openTypeOS2CodePageRanges", int_list(&pages));
+        }
+        if let Some(v) = os2.sx_height() {
+            set(&mut info, "xHeight", v);
+        }
+        if let Some(v) = os2.s_cap_height() {
+            set(&mut info, "capHeight", v);
+        }
+        for (key, v) in [
+            ("ascender", os2.s_typo_ascender()),
+            ("descender", os2.s_typo_descender()),
+            ("openTypeOS2TypoAscender", os2.s_typo_ascender()),
+            ("openTypeOS2TypoDescender", os2.s_typo_descender()),
+            ("openTypeOS2TypoLineGap", os2.s_typo_line_gap()),
+        ] {
+            set(&mut info, key, v);
+        }
+        set(&mut info, "openTypeOS2WinAscent", os2.us_win_ascent());
+        set(&mut info, "openTypeOS2WinDescent", os2.us_win_descent());
+        let fs_type = bits(os2.fs_type() as u64, 0);
+        if fs_type.iter().all(|b| matches!(b, 0 | 1 | 2 | 3 | 8 | 9)) {
+            set(&mut info, "openTypeOS2Type", int_list(&fs_type));
+        }
+        for (key, v) in [
+            ("openTypeOS2SubscriptXSize", os2.y_subscript_x_size()),
+            ("openTypeOS2SubscriptYSize", os2.y_subscript_y_size()),
+            ("openTypeOS2SubscriptXOffset", os2.y_subscript_x_offset()),
+            ("openTypeOS2SubscriptYOffset", os2.y_subscript_y_offset()),
+            ("openTypeOS2SuperscriptXSize", os2.y_superscript_x_size()),
+            ("openTypeOS2SuperscriptYSize", os2.y_superscript_y_size()),
+            (
+                "openTypeOS2SuperscriptXOffset",
+                os2.y_superscript_x_offset(),
+            ),
+            (
+                "openTypeOS2SuperscriptYOffset",
+                os2.y_superscript_y_offset(),
+            ),
+            ("openTypeOS2StrikeoutSize", os2.y_strikeout_size()),
+            ("openTypeOS2StrikeoutPosition", os2.y_strikeout_position()),
+        ] {
+            set(&mut info, key, v);
+        }
     }
 
     // hhea, vhea
@@ -444,10 +579,12 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
     }
     // post
     let post = font.post()?;
+    // a whole angle as an integer, as the UFO 3 spec asks; extractor writes
+    // fontTools' float (0.0)
     set(
         &mut info,
         "italicAngle",
-        Value::Real(post.italic_angle().to_f64()),
+        Num::Float(post.italic_angle().to_f64()),
     );
     set(
         &mut info,
@@ -513,6 +650,16 @@ pub fn extract_info(font: &FontRef) -> Result<(Dict, Dict), Error> {
         "public.openTypePostUnderlinePosition".into(),
         post.underline_position().to_i16().into(),
     );
+    // the 'meta' table, which extractor leaves out
+    if let Some(data) = font.table_data(Tag::new(b"meta")) {
+        match open_type_meta(data.as_bytes()) {
+            Ok(meta) if !meta.is_empty() => {
+                lib.insert("public.openTypeMeta".into(), Value::Dict(meta));
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("  Skipping the 'meta' table: {e}"),
+        }
+    }
     if font.table_data(Tag::new(b"CFF ")).is_some() {
         return Err("CFF-flavored fonts are not supported".into());
     }
